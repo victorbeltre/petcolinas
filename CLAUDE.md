@@ -402,6 +402,18 @@ desglose el ITBIS por linea (hoy Facturas aplica ITBIS a todo el documento).
 - Los MARTES no se abre: no proponer promociones ni leer como "dia flojo" las ventas bajas del martes.
 - Cuentas por cobrar de jul-ago 2026 (~RD$ 107 mil): Victor dice que SI se cobraron, falto anotarlo.
 
+## NUMEROS DE FACTURA (M41, 3 dic 2026)
+Antes cada navegador repartia los numeros de las facturas armadas desde ventas con su propio
+contador (localStorage `pc_fact_nums`): una factura sin guardar tenia numeros distintos en cada
+equipo y quedaban saltos (Victor: "de la 2012 a la 2017"). Habia 287 facturas sin numero en la
+base desde marzo. Ahora el numero lo da la BASE: tabla `pc_factura_numeros` (id de la factura ->
+numero, RLS sin politicas) y secuencia `pc_factura_numero_seq`, via `pc_numeros_factura(p_ids,
+p_sugeridos)` (SECURITY DEFINER). Al abrir Facturas la app pide los numeros que faltan; el ADMIN
+manda los que su navegador ya mostraba para conservarlos (si estan libres). Facturas nuevas a mano
+reservan su numero en la base al crearse. Si cambia fecha/mascota (cambia el id), el numero se
+mueve con `pc_mover_numero_factura`. Sin respuesta de la base cae al contador local de antes.
+Numeros viejos repetidos (antes del 2018) se dejan como estan; los nuevos son unicos (indice).
+
 ## NOMINA CON CLAVE (M29, 29 oct 2026)
 Decision de Victor: Nomina se abre SIEMPRE con una clave propia (distinta a la del admin),
 aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".

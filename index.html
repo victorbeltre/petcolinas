@@ -5681,6 +5681,13 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   const [editandoNum, setEditandoNum] = useState("");
   const [editandoOrig, setEditandoOrig] = useState(null);
   const [sepVer, setSepVer] = useState(0);   // fuerza recalcular al separar/unir facturas
+  // Numeros de factura repartidos por la BASE (M41, 3 dic 2026). Antes cada navegador
+  // llevaba su propio contador en localStorage (pc_fact_nums): una factura no guardada
+  // tenia numeros distintos en cada equipo y quedaban saltos (2012 -> 2017).
+  const [numsDB, setNumsDB] = useState(null);       // { id: numero } | null mientras carga
+  const [numsDBFallo, setNumsDBFallo] = useState(false);
+  const numsPidiendoRef = useRef(false);
+  const numsPedidosRef = useRef(new Set());   // ids ya pedidos: no se piden en bucle
   // Fondo del cliente: dinero que deja adelantado para gastarlo en visitas futuras.
   const [depositos, setDepositos] = useSupabase("pc_depositos", []);
   const [fondoDejar, setFondoDejar] = useState("");   // dinero que deja hoy
@@ -5761,7 +5768,8 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     const allNums = facturas.filter((f) => !f.id.toString().startsWith("hist_")).map((f) => parseInt(f.numero) || 0);
     let regMax = 0;
     try { const reg = JSON.parse(localStorage.getItem("pc_fact_nums") || "{}"); regMax = Math.max(0, ...Object.values(reg).map(Number).filter(n => !isNaN(n))); } catch {}
-    const max = Math.max(...allNums.length ? allNums : [0], facturas_hist_count, regMax);
+    const dbMax = numsDB ? Math.max(0, ...Object.values(numsDB).map(Number).filter((n) => !isNaN(n))) : 0;
+    const max = Math.max(...allNums.length ? allNums : [0], facturas_hist_count, regMax, dbMax);
     return String(max + 1).padStart(4, "0");
   };
   const facturas_hist_count = FACTURAS_HIST_COUNT;
@@ -6034,14 +6042,23 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       } finally { creandoFacturaRef.current = false; }
     }
     const { subtotal, itbisAmt, total } = calcTotales(form.items, form.itbis);
-    const numeroFinalFactura = editandoId ? (editandoNum || nextNumero()) : nextNumero();
+    const idNueva = Date.now();
+    let numeroBase = null;
+    if (!editandoId) {
+      try {
+        const r = await supaRPC("pc_numeros_factura", { p_ids: [String(idNueva)], p_sugeridos: {} });
+        const fila = (Array.isArray(r) ? r : []).find((x) => String(x.id) === String(idNueva));
+        if (fila && fila.numero) { numeroBase = String(fila.numero).padStart(4, "0"); setNumsDB((m) => ({ ...(m || {}), [String(idNueva)]: Number(fila.numero) })); }
+      } catch (e) { console.warn("[numero factura]", e); }
+    }
+    const numeroFinalFactura = editandoId ? (editandoNum || nextNumero()) : (numeroBase || nextNumero());
     // Esta visita suma 1 solo si tiene grooming Y no hay otra factura de grooming para esa fecha
     const banosAqui = banosDelFormulario();
     // Los baños ya registrados como venta + los que trae esta factura.
     const gCount = calcGroomingLealtad(form.mascota) + banosAqui;
     const nueva = {
-      id: Date.now(),
-      numero: nextNumero(),
+      id: idNueva,
+      numero: numeroFinalFactura,
       fecha: form.fecha,
       clienteId: form.clienteId,
       mascota: form.mascota,
@@ -6085,6 +6102,10 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
           reg[idFinal] = parseInt(numero, 10) || reg[idFinal];
           guardarLocal("pc_fact_nums", reg);
         } catch {}
+        if (idFinal !== editandoId) {
+          supaRPC("pc_mover_numero_factura", { p_viejo: String(editandoId), p_nuevo: String(idFinal) }).catch((e) => console.warn("[mover numero]", e));
+          setNumsDB((m) => { if (!m) return m; const n = { ...m }; n[idFinal] = parseInt(numero, 10) || n[editandoId]; delete n[editandoId]; return n; });
+        }
       }
 
       // El NCF sobrevive a la edicion: es un numero que ya se le entrego al
@@ -6465,11 +6486,13 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       const subtotal = g.items.reduce((s, v) => s + (v.total || 0), 0);
       // ID estable: sin índice posicional (_i) para que no cambie al agregar ventas
       const idEstable = "venta_" + (g.fecha || "") + "_" + (g.cliente || "sin_cliente").toLowerCase().trim().replace(/\s/g, "_") + (g.sufijo || "");
-      let numAsignado = numReg[idEstable];
-      if (!numAsignado) { maxNum += 1; numAsignado = maxNum; numReg[idEstable] = numAsignado; regCambio = true; }
+      // La base manda. Sin respuesta de la base (todavia cargando) se muestra el numero
+      // que este navegador ya tenia; solo si la base no responde se inventa uno local.
+      let numAsignado = (numsDB && numsDB[idEstable]) || numReg[idEstable];
+      if (!numAsignado && numsDBFallo) { maxNum += 1; numAsignado = maxNum; numReg[idEstable] = numAsignado; regCambio = true; }
       return {
         id: idEstable,
-        numero: String(numAsignado).padStart(4, "0"),
+        numero: numAsignado ? String(numAsignado).padStart(4, "0") : "",
         fecha: g.fecha,
         mascota: g.cliente || "",
         propietario: (() => {
@@ -6523,7 +6546,26 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     });
     if (regCambio) { try { guardarLocal("pc_fact_nums", numReg); } catch {} }
     return resultado;
-  }, [ventas, clientes, sepVer]);
+  }, [ventas, clientes, sepVer, numsDB, numsDBFallo]);
+  useEffect(() => {
+    if (numsDBFallo || numsPidiendoRef.current) return;
+    const faltan = facturasDeVentas.map((f) => String(f.id)).filter((id) => !(numsDB && numsDB[id]) && !numsPedidosRef.current.has(id));
+    if (!faltan.length) { if (!numsDB) setNumsDB({}); return; }
+    numsPidiendoRef.current = true;
+    faltan.forEach((id) => numsPedidosRef.current.add(id));
+    // El admin manda los numeros que su navegador ya mostraba, para conservarlos (la base
+    // solo los acepta del admin y si estan libres). Los demas reciben el siguiente numero.
+    let sugeridos = {};
+    try { const reg = JSON.parse(localStorage.getItem("pc_fact_nums") || "{}"); faltan.forEach((id) => { if (reg[id]) sugeridos[id] = reg[id]; }); } catch {}
+    supaRPC("pc_numeros_factura", { p_ids: faltan, p_sugeridos: sugeridos })
+      .then((r) => {
+        const m = {};
+        (Array.isArray(r) ? r : []).forEach((x) => { if (x && x.id) m[String(x.id)] = Number(x.numero); });
+        setNumsDB((prev) => ({ ...(prev || {}), ...m }));
+      })
+      .catch((e) => { console.warn("[numeros factura] la base no respondio; se usa el contador local", e); setNumsDBFallo(true); })
+      .finally(() => { numsPidiendoRef.current = false; });
+  }, [facturasDeVentas, numsDB, numsDBFallo]);
   const todasFacturas = useMemo(() => {
     // Mapa de auto-generadas frescas (desde ventas actuales), por ID estable
     const autoMap = new Map(facturasDeVentas.map((f) => [String(f.id), f]));
@@ -6564,7 +6606,8 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     // Agregar grupos completamente nuevos (cliente+fecha que no existían antes)
     const maxNumero = Math.max(0, ...facturas.map(f => parseInt(f.numero || "0", 10)).filter(n => !isNaN(n)));
     const nuevasAuto = facturasDeVentas.filter((f) => !savedIds.has(String(f.id)));
-    const nuevasConNumero = nuevasAuto.map((f, i) => ({ ...f, numero: String(maxNumero + i + 1).padStart(4, "0") }));
+    let extra = 0;
+    const nuevasConNumero = nuevasAuto.map((f) => f.numero ? f : (numsDBFallo ? { ...f, numero: String(maxNumero + (++extra)).padStart(4, "0") } : f));
     const todas = [...manualesActualizadas, ...nuevasConNumero];
     return todas.sort((a, b) => {
       const fa = (a.fecha || "1900-01-01").replace(/[^0-9]/g, "");
