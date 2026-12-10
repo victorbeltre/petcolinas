@@ -2320,6 +2320,24 @@ function pagosFactura(f, totalFactura) {
   return { abonos, abonado, saldo, hay: abonos.length > 0 || abonado > 0 };
 }
 const FORMA_LARGA = { efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta" };
+// FORMAS DE PAGO AL FACTURAR (Victor, 9 dic 2026). Una sola lista para toda la app.
+// Las transferencias dicen a QUE CUENTA entro el dinero (banco + titular): Caja las lee
+// con pc_metodo_pago / pc_banco y las asigna a su cuenta (M42). El efectivo se guarda
+// como "efectivo" porque varias pantallas comparan ese valor exacto.
+const CUENTAS_TRANSFERENCIA = ["Banreservas Laura", "Banreservas PetColinas", "Popular Laura",
+  "Santa Cruz Victor Ballas", "Banreservas Victor Ivan", "Popular Victor Ivan"];
+const METODOS_PAGO_FACTURA = [["efectivo", "\u{1F4B5} Efectivo"]]
+  .concat(CUENTAS_TRANSFERENCIA.map((c) => ["Transferencia " + c, "\u{1F3E6} Transferencia " + c]))
+  .concat([["Tarjeta de cr\xE9dito", "\u{1F4B3} Tarjeta de cr\xE9dito"], ["Tarjeta de d\xE9bito", "\u{1F4B3} Tarjeta de d\xE9bito"]]);
+// <option> de la lista. `efectivo`: el valor que esa pantalla usa para el efectivo
+// ("efectivo" o "Efectivo"). `actual`: si la venta ya traia otra forma (vieja), se muestra
+// igual para no perderla al editar.
+function opcionesMetodoPago(efectivo, actual) {
+  const lista = METODOS_PAGO_FACTURA.map(([v, t]) => [v === "efectivo" ? (efectivo || "efectivo") : v, t]);
+  const a = String(actual || "");
+  if (a && !lista.some(([v]) => v.toLowerCase() === a.toLowerCase())) lista.push([a, a + " (anterior)"]);
+  return lista.map(([v, t]) => React.createElement("option", { key: v, value: v }, t));
+}
 function nombreForma(a) {
   const base = FORMA_LARGA[String((a && a.forma) || "").toLowerCase()] || (a && a.forma) || "Pago";
   return a && a.banco ? base + " " + a.banco : base;
@@ -4670,9 +4688,7 @@ function BloqueAbono({ aCobrar, monto, setMonto, forma, setForma, recibido, setR
         E("label", { style: COBRO_LABEL }, "\xBFCon qu\xE9 paga ese abono?"),
         E("select", { value: forma, onChange: (e) => setForma(e.target.value),
           style: { ...COBRO_INPUT, border: "1.5px solid #7c3aed" } },
-          E("option", { value: "efectivo" }, "\u{1F4B5} Efectivo"),
-          E("option", { value: "transferencia" }, "\u{1F3E6} Transferencia"),
-          E("option", { value: "tarjeta" }, "\u{1F4B3} Tarjeta")))),
+          ...opcionesMetodoPago("efectivo", forma)))),
 
     abExcede && E("div", { style: { background: "#fee2e2", border: "1.5px solid " + C.rojo,
       borderRadius: 8, padding: "8px 12px", fontSize: 12, fontWeight: 700, color: C.rojo } },
@@ -5046,9 +5062,7 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
     E("div", null,
       E("label", { style: COBRO_LABEL }, "\xBFC\xF3mo pag\xF3?"),
       E("select", { value: forma, onChange: (e) => setForma(e.target.value), style: COBRO_INPUT },
-        E("option", { value: "efectivo" }, "\u{1F4B5} Efectivo"),
-        E("option", { value: "transferencia" }, "\u{1F3E6} Transferencia"),
-        E("option", { value: "tarjeta" }, "\u{1F4B3} Tarjeta"))),
+        ...opcionesMetodoPago("efectivo", forma))),
 
     modo === "abono" ? E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } },
       E("div", { style: { flex: "1 1 150px" } },
@@ -6776,7 +6790,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
           )
         )
       )
-    )), /* @__PURE__ */ React.createElement(Input, { label: "Nombre mascota", value: form.mascota, onChange: (v) => setField("mascota", v) }), form.mascota && /* @__PURE__ */ React.createElement("button", { onClick: () => { const c = resumenClientes.find(r => r.mascota.toLowerCase() === form.mascota.toLowerCase()); if (c) setClienteDetalle(c); else avisar("No hay facturas previas para " + form.mascota + " todav\xEDa."); }, style: { background: C.azulL, color: C.azul, border: "1px solid " + C.azul, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, width: "100%" } }, "📋 Ver historial de " + form.mascota), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: form.mascota, clientes, compacto: true }), /* @__PURE__ */ React.createElement(Input, { label: "Propietario", value: form.propietario, onChange: (v) => setField("propietario", v) }), /* @__PURE__ */ React.createElement(Input, { label: "Tel\xE9fono", value: form.telefono, onChange: (v) => setField("telefono", v) })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Factura"), /* @__PURE__ */ React.createElement(Input, { label: "Fecha", type: "date", value: form.fecha, onChange: (v) => setField("fecha", v) }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "M\xE9todo de pago *"), /* @__PURE__ */ React.createElement("select", { value: form.metodoPago || "Efectivo", onChange: (e) => setField("metodoPago", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #1a6b3a", fontSize: 13, fontWeight: 600 } }, /* @__PURE__ */ React.createElement("option", { value: "Efectivo" }, "\uD83D\uDCB5 Efectivo"), /* @__PURE__ */ React.createElement("option", { value: "Tarjeta" }, "\uD83D\uDCB3 Tarjeta"), /* @__PURE__ */ React.createElement("option", { value: "Transferencia" }, "\uD83C\uDFE6 Transferencia"))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "Estado de pago"), /* @__PURE__ */ React.createElement("select", { value: form.estado || "pagada", onChange: (e) => setField("estado", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #e0e4e8", fontSize: 13, fontWeight: 600, color: form.estado === "pendiente" ? "#dc2626" : "#1a6b3a" } }, /* @__PURE__ */ React.createElement("option", { value: "pagada" }, "\u2705 PAGADA"), /* @__PURE__ */ React.createElement("option", { value: "pendiente" }, "\u23F3 PENDIENTE"))), editandoId && editandoOrig && /* @__PURE__ */ React.createElement(PagoDeFactura, { factura: editandoOrig, ventas, setVentas }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", alignItems: "center", gap: 10 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", id: "itbis", checked: form.itbis, onChange: (e) => setField("itbis", e.target.checked), style: { width: 16, height: 16, cursor: "pointer" } }), /* @__PURE__ */ React.createElement("label", { htmlFor: "itbis", style: { fontSize: 13, cursor: "pointer" } }, "Aplicar ITBIS (18%)")), /* @__PURE__ */ React.createElement(Input, { label: "Notas (opcional)", value: form.notas, onChange: (v) => setField("notas", v) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Servicios / Productos"), form.items.map((item, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "3fr 80px 100px 80px 110px auto", gap: 10, marginBottom: 10, alignItems: "end" } }, /* @__PURE__ */ React.createElement("div", null, i === 0 && /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, color: C.grisd, display: "block", marginBottom: 4 } }, "Descripci\xF3n"), /* @__PURE__ */ React.createElement("div", { style: { position: "relative" } }, /* @__PURE__ */ React.createElement(
+    )), /* @__PURE__ */ React.createElement(Input, { label: "Nombre mascota", value: form.mascota, onChange: (v) => setField("mascota", v) }), form.mascota && /* @__PURE__ */ React.createElement("button", { onClick: () => { const c = resumenClientes.find(r => r.mascota.toLowerCase() === form.mascota.toLowerCase()); if (c) setClienteDetalle(c); else avisar("No hay facturas previas para " + form.mascota + " todav\xEDa."); }, style: { background: C.azulL, color: C.azul, border: "1px solid " + C.azul, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, width: "100%" } }, "📋 Ver historial de " + form.mascota), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: form.mascota, clientes, compacto: true }), /* @__PURE__ */ React.createElement(Input, { label: "Propietario", value: form.propietario, onChange: (v) => setField("propietario", v) }), /* @__PURE__ */ React.createElement(Input, { label: "Tel\xE9fono", value: form.telefono, onChange: (v) => setField("telefono", v) })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Factura"), /* @__PURE__ */ React.createElement(Input, { label: "Fecha", type: "date", value: form.fecha, onChange: (v) => setField("fecha", v) }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "M\xE9todo de pago *"), /* @__PURE__ */ React.createElement("select", { value: form.metodoPago || "Efectivo", onChange: (e) => setField("metodoPago", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #1a6b3a", fontSize: 13, fontWeight: 600 } }, ...opcionesMetodoPago("Efectivo", form.metodoPago))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "Estado de pago"), /* @__PURE__ */ React.createElement("select", { value: form.estado || "pagada", onChange: (e) => setField("estado", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #e0e4e8", fontSize: 13, fontWeight: 600, color: form.estado === "pendiente" ? "#dc2626" : "#1a6b3a" } }, /* @__PURE__ */ React.createElement("option", { value: "pagada" }, "\u2705 PAGADA"), /* @__PURE__ */ React.createElement("option", { value: "pendiente" }, "\u23F3 PENDIENTE"))), editandoId && editandoOrig && /* @__PURE__ */ React.createElement(PagoDeFactura, { factura: editandoOrig, ventas, setVentas }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", alignItems: "center", gap: 10 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", id: "itbis", checked: form.itbis, onChange: (e) => setField("itbis", e.target.checked), style: { width: 16, height: 16, cursor: "pointer" } }), /* @__PURE__ */ React.createElement("label", { htmlFor: "itbis", style: { fontSize: 13, cursor: "pointer" } }, "Aplicar ITBIS (18%)")), /* @__PURE__ */ React.createElement(Input, { label: "Notas (opcional)", value: form.notas, onChange: (v) => setField("notas", v) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Servicios / Productos"), form.items.map((item, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "3fr 80px 100px 80px 110px auto", gap: 10, marginBottom: 10, alignItems: "end" } }, /* @__PURE__ */ React.createElement("div", null, i === 0 && /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, color: C.grisd, display: "block", marginBottom: 4 } }, "Descripci\xF3n"), /* @__PURE__ */ React.createElement("div", { style: { position: "relative" } }, /* @__PURE__ */ React.createElement(
       "input",
       {
         value: item.descripcion,
@@ -8847,7 +8861,7 @@ function ModalPagosPendientes({ ventas, setVentas, clientes, onClose }) {
   var pagandoId = useState(null); var setPagandoId = pagandoId[1]; pagandoId = pagandoId[0];
   var metodoPago = useState("efectivo"); var setMetodoPago = metodoPago[1]; metodoPago = metodoPago[0];
   function marcarPagada(v) {
-    var forma = metodoPago === "transferencia" ? "Transferencia" : metodoPago === "tarjeta" ? "Tarjeta" : "Efectivo";
+    var forma = metodoPago === "efectivo" ? "Efectivo" : metodoPago;
     var updated = Object.assign({}, v, { formaPago: forma, formapago: forma });
     // Guardar en localStorage como fuente de verdad local (resiliente a errores de RLS en Supabase)
     try {
@@ -8902,9 +8916,7 @@ function ModalPagosPendientes({ ventas, setVentas, clientes, onClose }) {
                 ),
                 esPagando ? React.createElement("div", { style: { marginTop: 12, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", borderTop: "1px solid #fde8e8", paddingTop: 12 } },
                   React.createElement("select", { value: metodoPago, onChange: function(e) { setMetodoPago(e.target.value); }, style: { padding: "7px 12px", borderRadius: 8, border: "1.5px solid #d1d5db", fontSize: 13, background: "#fff", flex: 1, minWidth: 140 } },
-                    React.createElement("option", { value: "efectivo" }, "Efectivo"),
-                    React.createElement("option", { value: "tarjeta" }, "Tarjeta"),
-                    React.createElement("option", { value: "transferencia" }, "Transferencia")
+                    ...opcionesMetodoPago("efectivo")
                   ),
                   React.createElement("button", { onClick: function() { marcarPagada(v); }, style: { background: C.verde, color: "#fff", border: "none", borderRadius: 8, padding: "8px 18px", fontSize: 13, cursor: "pointer", fontWeight: 800 } }, "✔ Confirmar"),
                   React.createElement("button", { onClick: function() { setPagandoId(null); }, style: { background: "none", border: "1px solid " + C.grisd, color: C.grisd, borderRadius: 8, padding: "8px 12px", fontSize: 12, cursor: "pointer" } }, "Cancelar")
@@ -12672,19 +12684,17 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
         /* @__PURE__ */ React.createElement("option", { value:"pendiente"}, "⏳ Pago pendiente"),
         /* @__PURE__ */ React.createElement("option", { value:"abono"}, "🤝 Abono / pago a plazos"),
         /* @__PURE__ */ React.createElement("option", { value:"efectivo"}, "💵 Efectivo (Caja)"),
-        /* @__PURE__ */ React.createElement("option", { value:"transferencia"}, "🏦 Transferencia"),
-        /* @__PURE__ */ React.createElement("option", { value:"tarjeta"}, "💳 Tarjeta")
+        /* @__PURE__ */ React.createElement("option", { value:"transferencia"}, "🏦 Transferencia (escoger cuenta)"),
+        /* @__PURE__ */ React.createElement("option", { value:"Tarjeta de cr\xE9dito"}, "💳 Tarjeta de cr\xE9dito"),
+        /* @__PURE__ */ React.createElement("option", { value:"Tarjeta de d\xE9bito"}, "💳 Tarjeta de d\xE9bito")
       )
     ),
     formaPago === "transferencia" && /* @__PURE__ */ React.createElement("div", { style:{ display:"flex", flexDirection:"column", gap:4 }},
       /* @__PURE__ */ React.createElement("label", { style:{ fontSize:11, fontWeight:700, color:C.grisd, textTransform:"uppercase", letterSpacing:1 }}, "Banco"),
       /* @__PURE__ */ React.createElement("select", { value: banco, onChange: e => { setBanco(e.target.value); if(e.target.value !== "Otro") setBancoOtro(""); }, style:{ padding:"9px 12px", borderRadius:8, border:"1.5px solid #d1d5db", fontSize:13, fontWeight:600, background:"#fff" }},
-        /* @__PURE__ */ React.createElement("option", { value:""}, "— Selecciona banco —"),
-        /* @__PURE__ */ React.createElement("option", { value:"Reservas"}, "Banco de Reservas"),
-        /* @__PURE__ */ React.createElement("option", { value:"Popular"}, "Banco Popular"),
-        /* @__PURE__ */ React.createElement("option", { value:"BHD"}, "Banco BHD"),
-        /* @__PURE__ */ React.createElement("option", { value:"Bremer"}, "Bremer"),
-        /* @__PURE__ */ React.createElement("option", { value:"Otro"}, "✏️ Otro (escribir)")
+        /* @__PURE__ */ React.createElement("option", { value:""}, "— \xBFA qu\xE9 cuenta? —"),
+        ...CUENTAS_TRANSFERENCIA.map((c) => React.createElement("option", { key: c, value: c }, c)),
+        /* @__PURE__ */ React.createElement("option", { value:"Otro"}, "✏️ Otra (escribir)")
       )
     ),
     banco === "Otro" && /* @__PURE__ */ React.createElement("div", { style:{ display:"flex", flexDirection:"column", gap:4 }},
@@ -13106,12 +13116,12 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
   ), /* @__PURE__ */ React.createElement("span", { style: { color: "#d97706", fontWeight: 700 } }, "%"))), /* @__PURE__ */ React.createElement(Btn, { onClick: agregarItem, color: C.gold, small: true }, "\u2795 Agregar")))), items.length > 0 && React.createElement("div", { style: { background: C.gris, borderRadius: 10, padding: "12px 16px", marginBottom: 10 } },
   React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: C.grisd, marginBottom: 8, textTransform: "uppercase", letterSpacing: 1 } }, "Forma de pago"),
   React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
-    ["efectivo","transferencia","tarjeta","pendiente"].map(function(fp) {
-      return React.createElement("button", { key: fp, onClick: function() { setFormaPago(fp); }, style: { padding: "6px 14px", borderRadius: 20, fontSize: 13, cursor: "pointer", fontWeight: 600, background: formaPago === fp ? C.verde : "white", color: formaPago === fp ? "white" : C.grisd, border: "1.5px solid " + (formaPago === fp ? C.verde : "#ddd") } }, fp === "efectivo" ? "\ud83d\udcb5 Efectivo" : fp === "transferencia" ? "\ud83c\udfe6 Transferencia" : fp === "tarjeta" ? "\ud83d\udcb3 Tarjeta" : "\u23f3 Pendiente");
+    ["efectivo","transferencia","Tarjeta de cr\xE9dito","Tarjeta de d\xE9bito","pendiente"].map(function(fp) {
+      return React.createElement("button", { key: fp, onClick: function() { setFormaPago(fp); }, style: { padding: "6px 14px", borderRadius: 20, fontSize: 13, cursor: "pointer", fontWeight: 600, background: formaPago === fp ? C.verde : "white", color: formaPago === fp ? "white" : C.grisd, border: "1.5px solid " + (formaPago === fp ? C.verde : "#ddd") } }, fp === "efectivo" ? "\ud83d\udcb5 Efectivo" : fp === "transferencia" ? "\ud83c\udfe6 Transferencia" : /^tarjeta/i.test(fp) ? "\ud83d\udcb3 " + fp : "\u23f3 Pendiente");
     })
   ),
   formaPago === "transferencia" && React.createElement("select", { value: banco, onChange: function(e) { setBanco(e.target.value); }, style: { marginTop: 8, padding: "6px 10px", borderRadius: 8, border: "1px solid #ddd", fontSize: 13 } },
-    ["Reservas","Popular","BHD","Bremer","Otro"].map(function(b) { return React.createElement("option", { key: b, value: b }, b); })
+    [""].concat(CUENTAS_TRANSFERENCIA).map(function(b) { return React.createElement("option", { key: b || "-", value: b }, b || "\u2014 \xBFA qu\xE9 cuenta? \u2014"); })
   )
 ),
 items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAdd }, "\u{1F4BE} Registrar venta \u2014 ", RD(totalNeto), totalDescuento > 0 && ` (ahorro ${RD(totalDescuento)})`), items.length === 0 && /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: C.grisd, fontSize: 13, padding: "8px 0" } }, "Selecciona el tipo de servicio y haz clic en \u2795 Agregar para comenzar")), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 15 } }, "\u{1F4CB} Historial de ventas"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 12, alignItems: "center" } }, /* @__PURE__ */ React.createElement(Input, { label: "", type: "month", value: filtromes, onChange: setFiltroMes }), /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, color: C.verde, whiteSpace: "nowrap", fontSize: 16 } }, RD(totalFiltrado)))), ventasFiltradas.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: "32px 0", color: C.grisd } }, "Sin ventas registradas en este mes.") : /* @__PURE__ */ React.createElement("div", { style: { overflowX: "auto" } }, /* @__PURE__ */ React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13 } }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { style: { background: "#f8f9fa" } }, ["Fecha", "Cliente", "Descripci\xF3n", "\xC1rea", "Comisi\xF3n", "Total", ""].map(
@@ -13238,7 +13248,7 @@ items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAd
             )
           )
         )
-      ), editandoVenta ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gap: 10, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Cliente"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.cliente || "", onChange: e => setVentaEditForm({...ventaEditForm, cliente: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Fecha"), /* @__PURE__ */ React.createElement("input", { type: "date", value: ventaEditForm.fecha || "", onChange: e => setVentaEditForm({...ventaEditForm, fecha: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "\xC1rea"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.area || "grooming", onChange: e => setVentaEditForm({...ventaEditForm, area: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "grooming" }, "Grooming"), /* @__PURE__ */ React.createElement("option", { value: "veterinaria" }, "Veterinaria"), /* @__PURE__ */ React.createElement("option", { value: "farmacia" }, "Farmacia"), /* @__PURE__ */ React.createElement("option", { value: "tienda" }, "Tienda"), /* @__PURE__ */ React.createElement("option", { value: "mixta" }, "Mixta"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Descripci\xF3n / Servicio"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.descripcion || "", onChange: e => setVentaEditForm({...ventaEditForm, descripcion: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), React.createElement(EditorItemsVenta, { items: ventaEditForm.items || [], setItems: (nv) => { const arr = typeof nv === "function" ? nv(ventaEditForm.items || []) : nv; const t = arr.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0); const c = arr.reduce((n, it) => n + (Number(it.comision) || 0), 0); setVentaEditForm({ ...ventaEditForm, items: arr, total: arr.length ? t : ventaEditForm.total, comision: arr.length ? c : ventaEditForm.comision, descripcion: arr.length ? arr.map((it) => it.nombre || it.descripcion || "").filter(Boolean).join(" + ") : ventaEditForm.descripcion }); }, tarifasGrooming, tarifasVet, inventario }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Forma de pago"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.formapago || "", onChange: e => setVentaEditForm({...ventaEditForm, formapago: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "Pago pendiente" }, "\u23F3 Pago pendiente"), /* @__PURE__ */ React.createElement("option", { value: "efectivo" }, "\uD83D\uDCB5 Efectivo"), /* @__PURE__ */ React.createElement("option", { value: "tarjeta" }, "\uD83D\uDCB3 Tarjeta"), /* @__PURE__ */ React.createElement("option", { value: "Transferencia" }, "\uD83C\uDFE6 Transferencia"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Total (RD$)"), /* @__PURE__ */ React.createElement("input", { type: "number", value: ventaEditForm.total || 0, onChange: e => setVentaEditForm({...ventaEditForm, total: parseFloat(e.target.value) || 0}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => { /* El formulario solo traia formapago en minuscula, asi que formaPago (camelCase) se quedaba con el valor viejo y denormalizeRow lo prefiere al guardar: el cambio de forma de pago se descartaba en silencio. Se escriben ambas. */ const fp = ventaEditForm.formapago || ""; const its = Array.isArray(ventaEditForm.items) ? ventaEditForm.items : []; const updated = { ...ventaDetalle, ...ventaEditForm, items: its, total: its.length ? its.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0) : (Number(ventaEditForm.total) || 0), comision: Number(ventaEditForm.comision) || 0, servicio: ventaEditForm.descripcion, descripcion: ventaEditForm.descripcion, formapago: fp, formaPago: fp }; setVentas(prev => prev.map(v => String(v.id) === String(ventaDetalle.id) ? updated : v)); try { const pc = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}"); pc[String(ventaDetalle.id)] = fp; guardarLocal("pc_pagos_conf", pc); } catch (e) {} try { const camb = diffAuditoria(ventaDetalle, updated); if (camb.length) auditar("pc_ventas", "editar", updated, camb); } catch (e) {} upsertOne("pc_ventas", updated).catch(e => console.error("[editVenta]", e)); setVentaDetalle(updated); setEditandoVenta(false); }, style: { flex: 1, background: C.verde, color: "#fff", border: "none", cursor: "pointer", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700 } }, "\u2714 Guardar cambios"), /* @__PURE__ */ React.createElement("button", { onClick: () => setEditandoVenta(false), style: { background: "#f1f5f9", color: C.grisd, border: "none", cursor: "pointer", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700 } }, "Cancelar"))) : /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde } }, /* @__PURE__ */ React.createElement("span", null, "TOTAL"), /* @__PURE__ */ React.createElement("span", null, RD(ventaDetalle.total)))))));
+      ), editandoVenta ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gap: 10, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Cliente"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.cliente || "", onChange: e => setVentaEditForm({...ventaEditForm, cliente: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Fecha"), /* @__PURE__ */ React.createElement("input", { type: "date", value: ventaEditForm.fecha || "", onChange: e => setVentaEditForm({...ventaEditForm, fecha: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "\xC1rea"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.area || "grooming", onChange: e => setVentaEditForm({...ventaEditForm, area: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "grooming" }, "Grooming"), /* @__PURE__ */ React.createElement("option", { value: "veterinaria" }, "Veterinaria"), /* @__PURE__ */ React.createElement("option", { value: "farmacia" }, "Farmacia"), /* @__PURE__ */ React.createElement("option", { value: "tienda" }, "Tienda"), /* @__PURE__ */ React.createElement("option", { value: "mixta" }, "Mixta"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Descripci\xF3n / Servicio"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.descripcion || "", onChange: e => setVentaEditForm({...ventaEditForm, descripcion: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), React.createElement(EditorItemsVenta, { items: ventaEditForm.items || [], setItems: (nv) => { const arr = typeof nv === "function" ? nv(ventaEditForm.items || []) : nv; const t = arr.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0); const c = arr.reduce((n, it) => n + (Number(it.comision) || 0), 0); setVentaEditForm({ ...ventaEditForm, items: arr, total: arr.length ? t : ventaEditForm.total, comision: arr.length ? c : ventaEditForm.comision, descripcion: arr.length ? arr.map((it) => it.nombre || it.descripcion || "").filter(Boolean).join(" + ") : ventaEditForm.descripcion }); }, tarifasGrooming, tarifasVet, inventario }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Forma de pago"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.formapago || "", onChange: e => setVentaEditForm({...ventaEditForm, formapago: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "Pago pendiente" }, "\u23F3 Pago pendiente"), ...opcionesMetodoPago("efectivo", /pendiente/i.test(ventaEditForm.formapago || "") ? "" : ventaEditForm.formapago))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Total (RD$)"), /* @__PURE__ */ React.createElement("input", { type: "number", value: ventaEditForm.total || 0, onChange: e => setVentaEditForm({...ventaEditForm, total: parseFloat(e.target.value) || 0}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => { /* El formulario solo traia formapago en minuscula, asi que formaPago (camelCase) se quedaba con el valor viejo y denormalizeRow lo prefiere al guardar: el cambio de forma de pago se descartaba en silencio. Se escriben ambas. */ const fp = ventaEditForm.formapago || ""; const its = Array.isArray(ventaEditForm.items) ? ventaEditForm.items : []; const updated = { ...ventaDetalle, ...ventaEditForm, items: its, total: its.length ? its.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0) : (Number(ventaEditForm.total) || 0), comision: Number(ventaEditForm.comision) || 0, servicio: ventaEditForm.descripcion, descripcion: ventaEditForm.descripcion, formapago: fp, formaPago: fp }; setVentas(prev => prev.map(v => String(v.id) === String(ventaDetalle.id) ? updated : v)); try { const pc = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}"); pc[String(ventaDetalle.id)] = fp; guardarLocal("pc_pagos_conf", pc); } catch (e) {} try { const camb = diffAuditoria(ventaDetalle, updated); if (camb.length) auditar("pc_ventas", "editar", updated, camb); } catch (e) {} upsertOne("pc_ventas", updated).catch(e => console.error("[editVenta]", e)); setVentaDetalle(updated); setEditandoVenta(false); }, style: { flex: 1, background: C.verde, color: "#fff", border: "none", cursor: "pointer", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700 } }, "\u2714 Guardar cambios"), /* @__PURE__ */ React.createElement("button", { onClick: () => setEditandoVenta(false), style: { background: "#f1f5f9", color: C.grisd, border: "none", cursor: "pointer", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700 } }, "Cancelar"))) : /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde } }, /* @__PURE__ */ React.createElement("span", null, "TOTAL"), /* @__PURE__ */ React.createElement("span", null, RD(ventaDetalle.total)))))));
 }
 // ─── INVENTARIO DESDE LA FACTURA DEL PROVEEDOR (M23, 26 oct 2026) ───────────
 // Victor sube la foto (o el PDF) de la factura; la Edge Function
@@ -19346,10 +19356,7 @@ function MiVitrina({ usuario, ventas, setVentas, inventario, comPct = comisionPc
           React.createElement("select", { value:pago, onChange:e=>setPago(e.target.value),
             style:{ padding:"9px 12px", borderRadius:8, border:"1.5px solid #d1d5db", fontSize:13 }},
             React.createElement("option", { value:"pendiente" }, "\u23F3 Pendiente de pago"),
-            React.createElement("option", { value:"efectivo" }, "\u{1F4B5} Efectivo"),
-            React.createElement("option", { value:"Transferencia Popular" }, "\u{1F3E6} Popular"),
-            React.createElement("option", { value:"Transferencia Reservas" }, "\u{1F3E6} Reservas"),
-            React.createElement("option", { value:"tarjeta" }, "\u{1F4B3} Tarjeta")
+            ...opcionesMetodoPago("efectivo", pago === "pendiente" ? "" : pago)
           )
         )
       ),
@@ -19565,10 +19572,7 @@ function FarmaciaVet_LEGACY({ usuario, ventas, setVentas, inventario }) {
         React.createElement("div", { style:{ display:"flex", flexDirection:"column", gap:4 }},
           React.createElement("label", { style:{ fontSize:11, fontWeight:700, color:CC.gris, textTransform:"uppercase", display:"block", marginBottom:4 }}, "Forma de pago"),
           React.createElement("select", { value:pago, onChange:e=>setPago(e.target.value), style:{ padding:"9px 12px", borderRadius:8, border:"1.5px solid #d1d5db", fontSize:13 }},
-            React.createElement("option", { value:"efectivo" }, "💵 Efectivo"),
-            React.createElement("option", { value:"Transferencia Popular" }, "🏦 Popular"),
-            React.createElement("option", { value:"Transferencia Reservas" }, "🏦 Reservas"),
-            React.createElement("option", { value:"tarjeta" }, "💳 Tarjeta")
+            ...opcionesMetodoPago("efectivo", pago)
           )
         )
       ),
@@ -20304,10 +20308,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
         React.createElement("div", { style:{ marginBottom:18 }},
           React.createElement("div", { style:{ fontSize:12, fontWeight:700, color:CC.gris, textTransform:"uppercase", marginBottom:6 }}, "Forma de pago"),
           React.createElement("select", { value:pago, onChange:e=>setPago(e.target.value), style:{ width:"100%", padding:"9px 12px", border:"1.5px solid #dde0e4", borderRadius:10, fontSize:13 }},
-            React.createElement("option", { value:"efectivo" }, "💵 Efectivo"),
-            React.createElement("option", { value:"Transferencia Popular" }, "🏦 Transferencia Popular"),
-            React.createElement("option", { value:"Transferencia Reservas" }, "🏦 Transferencia Reservas"),
-            React.createElement("option", { value:"tarjeta" }, "💳 Tarjeta"),
+            ...opcionesMetodoPago("efectivo", ["abono", "tarjeta_link", "pendiente"].includes(pago) ? "" : pago),
             React.createElement("option", { value:"tarjeta_link" }, "🔗 Tarjeta (link de pago WhatsApp)"),
             React.createElement("option", { value:"abono" }, "🤝 Abono (paga una parte)"),
             React.createElement("option", { value:"pendiente" }, "⏳ Pago pendiente")
@@ -20528,9 +20529,8 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
             React.createElement("div", null,
               React.createElement("div", { style:{ fontSize:11, fontWeight:700, color:CC.gris, textTransform:"uppercase", marginBottom:4 }}, "Forma de pago"),
               React.createElement("select", { value:editV.pago, onChange:e=>setEV("pago", e.target.value), style:{ width:"100%", padding:"8px 11px", border:"1.5px solid #dde0e4", borderRadius:8, fontSize:13 }},
-                ["efectivo","Transferencia Popular","Transferencia Reservas","tarjeta","Pago pendiente","pendiente"].concat(
-                  ["efectivo","Transferencia Popular","Transferencia Reservas","tarjeta","Pago pendiente","pendiente"].includes(editV.pago) ? [] : [editV.pago]
-                ).map(p => React.createElement("option", { key:p, value:p }, p))
+                opcionesMetodoPago("efectivo", /pendiente/i.test(editV.pago || "") ? "" : editV.pago).concat(
+                  React.createElement("option", { key: "Pago pendiente", value: "Pago pendiente" }, "\u23F3 Pago pendiente"))
               )
             )
           ),
@@ -21633,7 +21633,7 @@ function Planes({ paquetes, setPaquetes, clientes, ventas, setVentas }) {
                   style: { width: 120, border: "1.5px solid #e0e4e8", borderRadius: 8, padding: "9px 11px", fontSize: 13, outline: "none" } }),
                 E("select", { value: formaPago, onChange: (e) => setFormaPago(e.target.value),
                   style: { border: "1.5px solid #e0e4e8", borderRadius: 8, padding: "9px 11px", fontSize: 13, background: "#fff" } },
-                  ["Efectivo", "Tarjeta", "Transferencia"].map((m) => E("option", { key: m, value: m }, m)))),
+                  opcionesMetodoPago("Efectivo", formaPago))),
               E("div", { style: { display: "flex", gap: 8, marginTop: 10 } },
                 E("button", { onClick: () => venderPaquete(plan),
                   style: { background: "#1a6b3a", color: "#fff", border: "none", borderRadius: 8, padding: "10px 16px",
@@ -22002,13 +22002,9 @@ function Cobros({ ventas, setVentas, clientes, soloPropio }) {
                    gap: 8, alignItems: "center", flexWrap: "wrap" }
         },
           E("span", { style: { fontSize: 12.5, fontWeight: 700, color: "#5a6472" } }, "\xBFC\xF3mo pag\xF3?"),
-          ["Efectivo", "Tarjeta", "Transferencia"].map((m) =>
-            E("button", {
-              key: m, onClick: () => setMetodo(m),
-              style: { background: metodo === m ? "#1a4fa0" : "#fff", color: metodo === m ? "#fff" : "#5a6472",
-                       border: "1.5px solid " + (metodo === m ? "#1a4fa0" : "#e0e4e8"), borderRadius: 8,
-                       padding: "8px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }
-            }, m)),
+          E("select", { value: metodo, onChange: (e) => setMetodo(e.target.value),
+            style: { border: "1.5px solid #1a4fa0", borderRadius: 8, padding: "8px 12px", fontSize: 13, fontWeight: 700, background: "#fff", maxWidth: "100%" } },
+            opcionesMetodoPago("Efectivo", metodo)),
 
           modoCobro === "abono"
             ? E("div", { style: { flex: "1 1 100%", display: "flex", flexDirection: "column", gap: 10, marginTop: 4 } },
@@ -22032,7 +22028,7 @@ function Cobros({ ventas, setVentas, clientes, soloPropio }) {
                   "Despu\xE9s de este abono queda debiendo " +
                   cobRD(Math.max(0, redondeo2(x.monto - (parseFloat(abMonto) || 0))))),
                 E("button", {
-                  onClick: () => registrarAbono(x, parseFloat(abMonto), metodo.toLowerCase(), abFecha),
+                  onClick: () => registrarAbono(x, parseFloat(abMonto), metodo === "Efectivo" ? "efectivo" : metodo, abFecha),
                   style: { background: "#7c3aed", color: "#fff", border: "none", borderRadius: 8,
                            padding: "10px 18px", fontSize: 13, fontWeight: 800, cursor: "pointer" }
                 }, "\u{1F91D} Guardar abono de " + cobRD(parseFloat(abMonto) || 0)))
@@ -24606,7 +24602,7 @@ function Agenda({ citas: citasArg = [], setCitas, deleteCita, clientes = [], ven
         E("div",{style:{marginBottom:12}},E("label",{style:labelStyle},"Monto (RD$)"),E("input",{type:"number",value:modalCobro.monto,onChange:e=>setModalCobro(m=>({...m,monto:e.target.value})),style:inputStyle})),
         E("div",{style:{marginBottom:20}},E("label",{style:labelStyle},"Forma de pago"),
           E("select",{value:modalCobro.formaPago,onChange:e=>setModalCobro(m=>({...m,formaPago:e.target.value})),style:inputStyle},
-            [["efectivo","💵 Efectivo"],["tarjeta","💳 Tarjeta"],["transferencia","📲 Transferencia"],["mixto","🔀 Mixto"]].map(([v,l])=>E("option",{key:v,value:v},l))
+            opcionesMetodoPago("efectivo", modalCobro.formaPago === "mixto" ? "" : modalCobro.formaPago).concat(E("option",{key:"mixto",value:"mixto"},"🔀 Mixto"))
           )
         ),
         E("div",{style:{background:"#e6f4ec",borderRadius:8,padding:"10px 12px",marginBottom:16,fontSize:12,color:C.verde,fontWeight:600}},"✅ Se marcará la cita como completada y se abrirá el módulo de Ventas para registrar el cobro."),

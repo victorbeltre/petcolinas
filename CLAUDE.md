@@ -132,9 +132,16 @@ quinto parametro crearia una sobrecarga y una pestaña vieja del navegador
 mandaria 4 claves que PostgREST no sabria resolver. Si hace falta otro dato, va
 dentro del jsonb de respuesta, no como parametro nuevo.
 
+FORMAS DE PAGO POR CUENTA (M42, 9 dic 2026, Victor): al facturar se escoge Efectivo, Transferencia
+Banreservas Laura / Banreservas PetColinas / Popular Laura / Santa Cruz Victor Ballas / Banreservas
+Victor Ivan / Popular Victor Ivan, Tarjeta de credito o Tarjeta de debito. Lista unica en
+`METODOS_PAGO_FACTURA` / `CUENTAS_TRANSFERENCIA` y `opcionesMetodoPago(efectivo, actual)` (Facturas,
+Ventas, MiVitrina, Facturar de los portales, editar venta, abonos, Cobros, Planes, Agenda, pagos
+pendientes). En la base: una cuenta por titular en `pc_cuentas` (banreservas_laura, ...) y
+`pc_banco` reconoce banco + titular; lo viejo sin titular sigue en "Banreservas/Popular (sin titular)".
+Santa Cruz SI es de Victor (cuenta activada, "Santa Cruz Victor Ballas").
+
 PENDIENTE DE VICTOR en este modulo:
-- Confirmar si `santacruz` es cuenta suya (hoy desactivada: 4 transferencias por
-  RD$ 4.925 en 2026, parece el banco DESDE el que pago un cliente).
 - Anotar una vez el saldo real de cada banco: sin ese punto de partida el
   teorico es la suma de todo desde 2025 y no significa nada (la app lo avisa).
 - Registro de gastos (verificado 25 oct 2026): pc_gastos tiene 6 filas en junio,
