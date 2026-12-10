@@ -141,6 +141,16 @@ pendientes). En la base: una cuenta por titular en `pc_cuentas` (banreservas_lau
 `pc_banco` reconoce banco + titular; lo viejo sin titular sigue en "Banreservas/Popular (sin titular)".
 Santa Cruz SI es de Victor (cuenta activada, "Santa Cruz Victor Ballas").
 
+GUARDIA DE CAJA (10 dic 2026, Victor): para ADMIN y NAYLAN (no caja ni groomer; `PC_CONTROL_CAJA`).
+1) Al entrar con la caja de HOY sin abrir sale un bloqueo de pantalla completa ("Abre la caja para
+   empezar el dia") que solo deja ir a Caja (`GuardiaCaja`). Los martes no sale (no se abre).
+2) No se factura una venta de HOY con la caja sin abrir (`exigirCajaAbierta`: Facturas nueva,
+   Ventas, Mi Vitrina, Facturar del portal). Ventas con fecha pasada no se bloquean.
+3) Salir/Cerrar sesion con la caja abierta no deja (`salirConCaja`) y manda a Caja; cerrar la
+   pestaña con la caja abierta muestra el aviso del navegador (beforeunload). En el telefono el
+   navegador puede no mostrarlo: impedir cerrar una pestaña del todo no es posible.
+Sin respuesta de la base no se bloquea nada (no frenar la clinica por la red).
+
 PENDIENTE DE VICTOR en este modulo:
 - Anotar una vez el saldo real de cada banco: sin ese punto de partida el
   teorico es la suma de todo desde 2025 y no significa nada (la app lo avisa).

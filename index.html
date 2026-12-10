@@ -6042,6 +6042,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   const creandoFacturaRef = useRef(false);
   async function crearFactura() {
     if (creandoFacturaRef.current) return;
+    if (!editandoId && !(await exigirCajaAbierta(form.fecha))) return;
     // Productos del inventario: sin stock no se factura y lo facturado se
     // descuenta (Victor, 26 oct). Al editar, solo la diferencia.
     const difStock = diferenciaStockFactura(editandoId ? (editandoOrig && editandoOrig.items) : [], form.items, inventario);
@@ -8660,6 +8661,74 @@ function CatalogoPublico() {
     }, "💬")
   );
 }
+// ─── GUARDIA DE CAJA (Victor, 10 dic 2026) ─────────────────────────────────
+// Admin y Naylan: al empezar el dia no se puede trabajar sin ABRIR la caja; no se
+// factura con la caja sin abrir; y no se sale de la app (boton Salir / cerrar la
+// pestaña) con la caja abierta. El navegador no deja impedir del todo que se cierre
+// una pestaña: en PC sale su aviso de "¿Salir del sitio?"; en el telefono puede no salir.
+let PC_CONTROL_CAJA = false;   // lo fija PetColinas() segun quien entro
+async function estadoCajaHoy() {
+  try {
+    const r = await supaFetch("pc_caja_dia", "GET", null, "?fecha=eq." + hoy() + "&select=estado");
+    if (!Array.isArray(r)) return null;
+    return r.length ? String(r[0].estado || "") : "sin_abrir";
+  } catch (e) { return null; }
+}
+function irACaja() { try { window.dispatchEvent(new CustomEvent("pc-ir-a-caja")); } catch (e) {} }
+// Se llama antes de guardar una venta o factura de HOY. Sin respuesta de la base no bloquea.
+async function exigirCajaAbierta(fechaVenta) {
+  if (!PC_CONTROL_CAJA) return true;
+  if (fechaVenta && String(fechaVenta).slice(0, 10) !== hoy()) return true;
+  const e = await estadoCajaHoy();
+  if (e === "sin_abrir") {
+    avisar("\u{1F512} La caja de hoy no est\xE1 abierta. Abre la caja (Caja → Abrir el d\xEDa) y despu\xE9s factura.", "error");
+    irACaja();
+    return false;
+  }
+  return true;
+}
+// Boton Salir: con la caja abierta no deja cerrar sesion.
+async function salirConCaja(onLogout) {
+  if (PC_CONTROL_CAJA) {
+    const e = await estadoCajaHoy();
+    if (e === "abierta") {
+      avisar("\u{1F512} No puedes salir con la caja abierta. Cierra la caja del d\xEDa (Caja → Cerrar el d\xEDa) y despu\xE9s sal.", "error");
+      irACaja();
+      return;
+    }
+  }
+  onLogout && onLogout();
+}
+// Bloqueo de inicio + aviso al cerrar la pestaña.
+function GuardiaCaja({ enCaja }) {
+  const E = React.createElement;
+  const [estado, setEstado] = React.useState(null);
+  React.useEffect(() => {
+    if (!PC_CONTROL_CAJA) return;
+    let vivo = true;
+    const leer = () => estadoCajaHoy().then((e) => { if (vivo && e) setEstado(e); });
+    leer();
+    const t = setInterval(leer, 60000);
+    const vis = () => { if (document.visibilityState === "visible") leer(); };
+    window.addEventListener("pc-caja-cambio", leer);
+    document.addEventListener("visibilitychange", vis);
+    return () => { vivo = false; clearInterval(t); window.removeEventListener("pc-caja-cambio", leer); document.removeEventListener("visibilitychange", vis); };
+  }, []);
+  React.useEffect(() => {
+    if (estado !== "abierta") return;
+    const h = (ev) => { ev.preventDefault(); ev.returnValue = "La caja est\xE1 abierta: ci\xE9rrala antes de salir."; return ev.returnValue; };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [estado]);
+  const martes = new Date(hoy() + "T12:00:00").getDay() === 2;   // los martes no se abre
+  if (!PC_CONTROL_CAJA || estado !== "sin_abrir" || enCaja || martes) return null;
+  return E("div", { role: "dialog", "aria-modal": "true", style: { position: "fixed", inset: 0, zIndex: 3000, background: "rgba(15,23,20,.72)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 } },
+    E("div", { style: { background: "#fff", borderRadius: 16, padding: "26px 24px", maxWidth: 420, width: "100%", textAlign: "center", boxShadow: "0 20px 60px rgba(0,0,0,.3)" } },
+      E("div", { style: { fontSize: 40 } }, "\u{1F512}"),
+      E("div", { style: { fontWeight: 800, fontSize: 19, margin: "6px 0 8px", color: "#1f2328" } }, "Abre la caja para empezar el d\xEDa"),
+      E("div", { style: { fontSize: 14, color: "#5b6470", marginBottom: 18 } }, "Antes de facturar o atender, abre la caja de hoy con el efectivo que hay en la gaveta. Al terminar el d\xEDa, cierra la caja antes de salir."),
+      E("button", { onClick: irACaja, style: { background: "#1a6b3a", color: "#fff", border: "none", borderRadius: 10, padding: "12px 20px", fontWeight: 800, fontSize: 15, cursor: "pointer", width: "100%" } }, "Ir a abrir la caja")));
+}
 function PetColinas() {
   const [session, setSession] = useState(() => {
     try {
@@ -8812,6 +8881,7 @@ function PetColinas() {
   // petcolinasrd@gmail.com es también admin — cae en else → PetColinasApp
   const isVet = session?.user?.email && VET_EMAILS_LIST.includes(session.user.email);
   const isGrm = session?.user?.email && GRM_EMAILS_LIST.includes(session.user.email);
+  PC_CONTROL_CAJA = !isCaja && !isGrm;   // admin y Naylan (Victor, 10 dic 2026)
 
   if (isCaja) return React.createElement(React.Fragment, null,
     React.createElement(VigilanteVersion, null), React.createElement(WAPreviewModal, null),
@@ -9013,6 +9083,7 @@ function PortalCaja({ session, onLogout, ventas, setVentas, deleteVenta, cliente
 
 function PetColinasApp({ session, onLogout }) {
   const [tab, setTab] = useState("dashboard");
+  useEffect(() => { const ir = () => setTab("caja"); window.addEventListener("pc-ir-a-caja", ir); return () => window.removeEventListener("pc-ir-a-caja", ir); }, []);
   const [showPendModal, setShowPendModal] = useState(false);
   const [dbReady, setDbReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState("conectando");
@@ -9285,8 +9356,8 @@ function PetColinasApp({ session, onLogout }) {
   // Con abonos hay que contar el SALDO, no el total: si de RD$2,000 ya abonó
   // RD$800, lo que queda por cobrar es RD$1,200, no los RD$2,000.
   const ventasPendientesMonto = ventasPend.reduce((n, v) => n + saldoDe(v), 0);
-  return /* @__PURE__ */ React.createElement("div", { className: "pc-app", style: { fontFamily: FUENTE, background: C.fondo, minHeight: "100vh", "--pc-menu": (menuMini ? MENU_MINI : MENU_ANCHO) + "px" } }, React.createElement(MenuLateral, { tab, setTab, badges: badgesMenu, abierto: menuAbierto, setAbierto: setMenuAbierto, mini: menuMini, setMini: setMenuMini }), /* @__PURE__ */ React.createElement(CabeceraAdmin, {
-    tab, setTab, abrirMenu: () => setMenuAbierto(true), onLogout,
+  return /* @__PURE__ */ React.createElement("div", { className: "pc-app", style: { fontFamily: FUENTE, background: C.fondo, minHeight: "100vh", "--pc-menu": (menuMini ? MENU_MINI : MENU_ANCHO) + "px" } }, React.createElement(GuardiaCaja, { enCaja: tab === "caja" }), React.createElement(MenuLateral, { tab, setTab, badges: badgesMenu, abierto: menuAbierto, setAbierto: setMenuAbierto, mini: menuMini, setMini: setMenuMini }), /* @__PURE__ */ React.createElement(CabeceraAdmin, {
+    tab, setTab, abrirMenu: () => setMenuAbierto(true), onLogout: () => salirConCaja(onLogout),
     pendientesN: ventasPendientesCount, pendientesMonto: ventasPendientesMonto,
     syncStatus, lastSync, sincronizar: sincronizarAhora, sincronizando: pollingSync
   }), /* @__PURE__ */ React.createElement("div", { style: { maxWidth: 1200, margin: "0 auto", padding: "28px 24px" } }, tab === "dashboard" && React.createElement(AvisoAntiparasitarios, { seguimientos, clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoAbonosPorCobrar, { ventas, clientes: todosClientes, setTab }), tab === "dashboard" && React.createElement(AvisoLlamadasSofia, { setTab }), tab === "dashboard" && React.createElement(AvisoCitasProximas, { citas, setCitas, clientes: todosClientes }), tab === "dashboard" && React.createElement(AvisoReactivacion, { clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoCambiosFacturas, { session }), tab === "dashboard" && React.createElement(AvisoFechasFuturas, { ventas, setVentas }), tab === "dashboard" && React.createElement(AvisoRespaldo, null), tab === "dashboard" && React.createElement(AvisoClientesNuevos, { clientes: todosClientes, notifLeidas, setTab }), tab === "dashboard" && React.createElement(AvisoCandidatosNuevos, { setTab }), tab === "dashboard" && (ventasLoaded ? /* @__PURE__ */ React.createElement(Dashboard, { totalVentas, totalEgresos, utilidad, totalNomina, totalGastos, ventasMes, comisionesGrm, comisionesVet, comisionesValen, comGrmSistema, comVetSistema, comAyleinSistema, comValenSistema, COM_GRM_EXCEL_MARZO, COM_VET_EXCEL_MARZO, seguimientos, clientes, ventas, inventario: todoInventario, setVentas, setTab, citas, gastos, pagosNom }) : /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: "70px 24px", color: "#5a6472" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "⏳"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 15, fontWeight: 700, marginBottom: 6 } }, "Sincronizando con Supabase…"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12 } }, "Los n\xFAmeros ser\xE1n los mismos que en el Google Sheets"))),
@@ -12336,6 +12407,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
   const handleAdd = async () => {
     if (facturandoRef.current) return;
     if (!fecha) return avisar("Selecciona una fecha");
+    if (!(await exigirCajaAbierta(fecha))) return;
     if (fecha > hoy()) return avisar("⚠️ No puedes registrar ventas con fecha futura. Selecciona la fecha correcta.");
     if (items.length === 0) return avisar("Agrega al menos un servicio o producto");
     // Sin telefono no se le puede cobrar un pendiente ni recordarle que vuelva.
@@ -19238,6 +19310,7 @@ function MiVitrina({ usuario, ventas, setVentas, inventario, comPct = comisionPc
   async function registrar() {
     if (registrandoRef.current) return;
     if (!selProd || !cliente.trim()) return avisar("Selecciona producto y escribe el nombre del cliente");
+    if (!(await exigirCajaAbierta())) return;
     // Sin stock no se factura (Victor, 26 oct): se comprueba contra la base y se descuenta.
     registrandoRef.current = true;
     let rStock;
@@ -19929,6 +20002,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
   async function registrar() {
     if (registrandoRef.current) return;
     if (!cliente.trim()) return avisar("Escribe el nombre del cliente o mascota");
+    if (!(await exigirCajaAbierta())) return;
     if (carrito.length === 0) return avisar("Agrega al menos un servicio al carrito");
     let abonosNueva = [], abonadoNueva = 0, recordatorioNueva = "";
     if (pago === "abono") {
@@ -21174,6 +21248,7 @@ function InventarioVenta({ inventario = [] }) {
 
 function PortalVeterinaria({ session, onLogout, ventas, setVentas, clientes, setClientes, citas = [], setCitas, historias = [], setHistorias, fichas = [], setFichas, inventario = [], setInventario }) {
   const [tabVet, setTabVet] = React.useState("agenda_vet");
+  React.useEffect(() => { const ir = () => setTabVet("caja_vet"); window.addEventListener("pc-ir-a-caja", ir); return () => window.removeEventListener("pc-ir-a-caja", ir); }, []);
   // Precios vivos (pc_tarifas): lo que Victor cambia en Servicios llega al portal de la doctora.
   const [tarifasGrmVivo, , tarifasVetVivo] = useSupaTarifas();
   const userEmail = session?.user?.email || "";
@@ -21184,6 +21259,7 @@ function PortalVeterinaria({ session, onLogout, ventas, setVentas, clientes, set
   const C = { verde: "#1a6b3a", azul: "#db2777", gris: "#5a6472", fondo: "#fdf2f8" };
 
   return React.createElement("div", { style: { fontFamily: "'Segoe UI', sans-serif", background: C.fondo, minHeight: "100vh" } },
+    React.createElement(GuardiaCaja, { enCaja: tabVet === "caja_vet" }),
 
     // ── Header ──────────────────────────────────────────────
     React.createElement("div", { style: {
@@ -21205,7 +21281,7 @@ function PortalVeterinaria({ session, onLogout, ventas, setVentas, clientes, set
           )
         ),
         React.createElement("button", {
-          onClick: onLogout,
+          onClick: () => salirConCaja(onLogout),
           style: { background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.3)", borderRadius: 10, padding: "8px 16px", cursor: "pointer", fontWeight: 700, fontSize: 13 }
         }, "Cerrar sesión")
       )
@@ -22852,6 +22928,7 @@ function CajaDia() {
       if (r && r.error) throw new Error(JSON.stringify(r.error));
       avisar("Caja del " + fecha + " abierta con " + RDc(saldoInicial) + ".", "ok");
       setModal(""); cargar();
+      try { window.dispatchEvent(new CustomEvent("pc-caja-cambio")); } catch (e2) {}
     } catch (e) { avisar("No se pudo abrir la caja: " + e.message, "error"); }
     setGuardando(false);
   }
@@ -22902,6 +22979,7 @@ function CajaDia() {
         : "Caja cerrada con " + (dif > 0 ? "SOBRANTE" : "FALTANTE") + " de " + RDc(Math.abs(dif)) + ".",
         Math.abs(dif) < 0.005 ? "ok" : "aviso");
       setModal(""); cargar();
+      try { window.dispatchEvent(new CustomEvent("pc-caja-cambio")); } catch (e2) {}
     } catch (e) { avisar("No se pudo cerrar la caja: " + e.message, "error"); }
     setGuardando(false);
   }
@@ -22912,6 +22990,7 @@ function CajaDia() {
     try {
       await supaFetch("pc_caja_dia", "PATCH", { estado: "abierta", actualizado: new Date().toISOString() }, "?fecha=eq." + fecha);
       avisar("Caja reabierta.", "ok"); cargar();
+      try { window.dispatchEvent(new CustomEvent("pc-caja-cambio")); } catch (e2) {}
     } catch (e) { avisar("No se pudo reabrir: " + e.message, "error"); }
     setGuardando(false);
   }
