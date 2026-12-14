@@ -3076,8 +3076,10 @@ function SelectorLineaCot({ linea, catalogo, onCambio }) {
       onBlur: () => setTimeout(() => setAbierto(false), 150),
       onChange: (e) => { onCambio({ nombre: e.target.value, prodId: null }); setAbierto(true); },
       style: { width: "100%", minWidth: 0, padding: "8px 10px", border: "1px solid #d9dee3", borderRadius: 8, fontSize: 13.5 } }),
-    lista.length > 0 && E("div", { style: { position: "absolute", top: "100%", left: 0, width: "max(100%, 340px)", zIndex: 60, background: "#fff",
-      border: "1px solid #e6e9ec", borderRadius: 10, boxShadow: "0 10px 30px rgba(16,24,40,.14)", maxHeight: 280, overflowY: "auto", marginTop: 4 } },
+    // Va dentro del flujo y no flotando: la tabla de cotizaciones/ordenes esta en un contenedor
+    // con overflowX:auto, que recorta lo que flota fuera de el (la ultima linea no mostraba el menu).
+    lista.length > 0 && E("div", { style: { marginTop: 4, background: "#fff",
+      border: "1px solid #e6e9ec", borderRadius: 10, boxShadow: "0 10px 30px rgba(16,24,40,.14)", maxHeight: 280, overflowY: "auto" } },
       lista.map((s, k) => E("div", { key: s.grupo + k + s.nombre,
         onMouseDown: (e) => { e.preventDefault(); onCambio({ nombre: s.nombre, precio: s.precio, area: s.area, prodId: s.prodId || null }); setAbierto(false); },
         style: { display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 11px", borderBottom: "1px solid #f3f4f5", cursor: "pointer", fontSize: 13 } },
