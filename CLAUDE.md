@@ -494,6 +494,11 @@ aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".
   baño), la linea de la venta lleva `items[i].realizadoPor` y la comision de la tarifa va a quien lo
   hizo (`comisionesNominaPorTarifa`, linea `cubre`). Se cambia en Nomina -> Historial con el selector
   "Lo hizo ..." de cada servicio (guarda la venta). El 26 nov: Baño grande de "Oso jorge" -> Naylan.
+- REGALIA PASCUAL (M43, 16 dic 2026): tipo `regalia` en pc_nomina_movimientos (boton "Regalia" en el
+  cuadro de cada colaborador, solo en DICIEMBRE). Se paga aparte: no entra en ninguna quincena, si en el
+  total y lo pagado del mes. Gasto "Regalia pascual <año>" categoria nomina, sin nombre. La de 2026 se
+  pago el martes 8 dic (Naylan 13,125; Rissy 4,750; Alexander 25,000; Laura 30,000) y se registro
+  como transferencia (Victor no dijo el metodo).
 - Aylein, Leydeli y Valentina se quitaron de la lista (29 oct, Victor). Sus ventas no cambian.
 - Pagos viejos (`pc_pagos`, 20 filas hasta mar 2026) siguen como historial dentro de Nomina.
 

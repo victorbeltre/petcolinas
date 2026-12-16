@@ -14512,7 +14512,7 @@ function calcularQuincenaNomina({ base = 0, comisiones = 0, incentivos = 0, adel
   const bruto = r(r(base) + r(comisiones) + r(incentivos));
   return { bruto, neto: r(bruto - r(adelantos) - r(descuentos)) };
 }
-const NOMINA_TIPOS = { quincena: ["Quincena", "#1a6b3a"], adelanto: ["Adelanto", "#b45309"], incentivo: ["Incentivo", "#7c3aed"], comision: ["Comisi\xF3n", "#1a4fa0"], descuento: ["Descuento", "#b42318"] };
+const NOMINA_TIPOS = { quincena: ["Quincena", "#1a6b3a"], adelanto: ["Adelanto", "#b45309"], incentivo: ["Incentivo", "#7c3aed"], comision: ["Comisi\xF3n", "#1a4fa0"], descuento: ["Descuento", "#b42318"], regalia: ["Regal\xEDa pascual", "#0e7490"] };
 // Pagos de nomina anotados A MANO en Gastos (Victor, 29 oct: "si detectas que en
 // gastos se registro algun pago con relacion a la nomina, haz que se refleje en
 // nomina"). Un gasto desde oct 2026 que nombra a un colaborador activo, o que ya
@@ -14532,7 +14532,7 @@ function detectarPagoNomina(g, empleados) {
   if (!emp && !esGastoNomina(g)) return null;
   // "Comisiones octubre" pagadas el 2 de noviembre son comisiones de OCTUBRE (26 nov
   // 2026: entraban como quincena/incentivo de noviembre).
-  const tipo = /adelanto|avance/.test(txt) ? "adelanto" : /comision/.test(txt) ? "comision" : /quincena|sueldo|salario|nomina/.test(txt) ? "quincena" : "incentivo";
+  const tipo = /regalia|pascual/.test(txt) ? "regalia" : /adelanto|avance/.test(txt) ? "adelanto" : /comision/.test(txt) ? "comision" : /quincena|sueldo|salario|nomina/.test(txt) ? "quincena" : "incentivo";
   let mes = String(g.fecha).slice(0, 7);
   const im = MESES_NOMINA.findIndex((m) => palabras.has(m));
   if (im >= 0) { const an = (txt.match(/\b(20\d\d)\b/) || [])[1] || mes.slice(0, 4); mes = an + "-" + String(im + 1).padStart(2, "0"); }
@@ -14933,11 +14933,12 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
     const q2 = { cual: "q2", periodo: pQ2, pagada: pagQ2, base, comisiones: com2, inc: inc2, ade: ade2, ...calcularQuincenaNomina({ base, comisiones: com2, incentivos: suma(inc2), adelantos: suma(ade2) }) };
     // Comisiones que quedaron sin pagar porque la 2da quincena se pago sin ellas.
     const comFalta = pagQ2 ? r2(Math.max(0, com - comPagadas)) : 0;
-    const delMes = deEmp.filter((m) => (m.tipo === "adelanto" || m.tipo === "incentivo") && String(m.fecha).slice(0, 7) === mes);
-    const adeMes = suma(delMes.filter((m) => m.tipo === "adelanto")), incMes = suma(delMes.filter((m) => m.tipo === "incentivo"));
-    const totalMes = r2((Number(emp.sueldo_mensual) || 0) + com + incMes);
-    const pagadoMes = r2((pagQ1 ? Number(pagQ1.monto) : 0) + (pagQ2 ? Number(pagQ2.monto) : 0) + suma(comSueltas));
-    return { vts, com, comPagadas, comFalta, sinCosto, q1, q2, delMes, adeMes, incMes, totalMes, pagadoMes };
+    // La regalia pascual (dic 2026) se paga aparte: no entra en ninguna quincena, pero si en el mes.
+    const delMes = deEmp.filter((m) => (m.tipo === "adelanto" || m.tipo === "incentivo" || m.tipo === "regalia") && String(m.fecha).slice(0, 7) === mes);
+    const adeMes = suma(delMes.filter((m) => m.tipo === "adelanto")), incMes = suma(delMes.filter((m) => m.tipo === "incentivo")), regMes = suma(delMes.filter((m) => m.tipo === "regalia"));
+    const totalMes = r2((Number(emp.sueldo_mensual) || 0) + com + incMes + regMes);
+    const pagadoMes = r2((pagQ1 ? Number(pagQ1.monto) : 0) + (pagQ2 ? Number(pagQ2.monto) : 0) + suma(comSueltas) + regMes);
+    return { vts, com, comPagadas, comFalta, sinCosto, q1, q2, delMes, adeMes, incMes, regMes, totalMes, pagadoMes };
   };
   const anotarGasto = (fecha, descripcion, monto, metodo, mesCor) => {
     const g = { id: Date.now() + Math.floor(Math.random() * 1000), fecha, proveedor: "N\xF3mina", descripcion, monto, categoria: "nomina", pagadoPor: "Petcolinas", metodo: metodo || "", ...(mesCor && mesCor !== String(fecha).slice(0, 7) ? { mesCorresponde: mesCor } : {}) };
@@ -14954,11 +14955,11 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
       const pagaAhora = m.tipo !== "incentivo" || m.ahora;
       // El gasto de nomina va al mes del periodo que paga (1ra/2da quincena de octubre pagada el 1 de noviembre = octubre).
       const perM = m.periodo || periodoQuincena(m.fecha);
-      if (pagaAhora && m.gasto) gastoId = anotarGasto(m.fecha, m.tipo === "quincena" ? "Pago de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "comision" ? "Comisiones de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "adelanto" ? "Adelanto de n\xF3mina" : "Incentivo de n\xF3mina", monto, m.metodo, perM.slice(0, 7));
+      if (pagaAhora && m.gasto) gastoId = anotarGasto(m.fecha, m.tipo === "quincena" ? "Pago de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "comision" ? "Comisiones de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "regalia" ? "Regal\xEDa pascual " + String(m.fecha).slice(0, 4) : m.tipo === "adelanto" ? "Adelanto de n\xF3mina" : "Incentivo de n\xF3mina", monto, m.metodo, perM.slice(0, 7));
       await llamar("pc_nomina_registrar", { p_m: { empleado_id: m.emp.id, tipo: m.tipo, fecha: m.fecha, periodo: perM, monto, metodo: m.metodo,
         nota: m.nota || null, pagado_ahora: pagaAhora, gasto_id: gastoId, detalle: m.detalle || {}, liquida: m.liquida || [] } });
       setModal(null); await cargar();
-      avisar(m.tipo === "quincena" ? "Quincena registrada" + (gastoId ? " y anotada en Gastos." : ".") : m.tipo === "comision" ? "Comisiones registradas" + (gastoId ? " y anotadas en Gastos." : ".") : m.tipo === "adelanto" ? "Adelanto registrado: se descontar\xE1 de la pr\xF3xima quincena." : pagaAhora ? "Incentivo pagado." : "Incentivo anotado: se sumar\xE1 a la pr\xF3xima quincena.", "ok");
+      avisar(m.tipo === "regalia" ? "Regal\xEDa pascual registrada" + (gastoId ? " y anotada en Gastos." : ".") : m.tipo === "quincena" ? "Quincena registrada" + (gastoId ? " y anotada en Gastos." : ".") : m.tipo === "comision" ? "Comisiones registradas" + (gastoId ? " y anotadas en Gastos." : ".") : m.tipo === "adelanto" ? "Adelanto registrado: se descontar\xE1 de la pr\xF3xima quincena." : pagaAhora ? "Incentivo pagado." : "Incentivo anotado: se sumar\xE1 a la pr\xF3xima quincena.", "ok");
     } catch (e) { avisar(e.message, "error"); } finally { setOcupado(false); }
   };
   const abrirQuincena = (emp, cual) => {
@@ -15037,7 +15038,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
         editEmp.id && E("label", { style: { display: "flex", gap: 8, alignItems: "center", fontSize: 13.5, marginTop: 22 } },
           E("input", { type: "checkbox", checked: !!editEmp.activo, onChange: (e) => setEditEmp({ ...editEmp, activo: e.target.checked }) }), "Activo (sale en la n\xF3mina)")),
       E("div", { style: { display: "flex", gap: 8, marginTop: 12 } }, E("button", { onClick: guardarEmp, style: btnV }, "Guardar"), E("button", { className: "pc-btn-suave", onClick: () => setEditEmp(null) }, "Cancelar")))),
-    modal && panel((modal.tipo === "quincena" ? "Pagar " + nombrePeriodoNomina(modal.periodo) : modal.tipo === "comision" ? "Pagar comisiones de " + nombreMes : modal.tipo === "adelanto" ? "Adelanto de sueldo" : "Incentivo extra") + " — " + modal.emp.nombre, E("div", null,
+    modal && panel((modal.tipo === "quincena" ? "Pagar " + nombrePeriodoNomina(modal.periodo) : modal.tipo === "comision" ? "Pagar comisiones de " + nombreMes : modal.tipo === "adelanto" ? "Adelanto de sueldo" : modal.tipo === "regalia" ? "Regal\xEDa pascual" : "Incentivo extra") + " — " + modal.emp.nombre, E("div", null,
       modal.tipo === "quincena" && E("div", null,
         E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12 } },
           E("div", null, lbl("Sueldo de la quincena"), E("input", { type: "number", value: modal.base, onChange: (e) => setModal({ ...modal, base: e.target.value }), style: inp })),
@@ -15057,6 +15058,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
         [[true, "Pagarlo ahora"], [false, "Sumarlo a la pr\xF3xima quincena"]].map(([v, t]) => E("label", { key: t, style: { display: "flex", gap: 6, alignItems: "center", cursor: "pointer" } },
           E("input", { type: "radio", checked: modal.ahora === v, onChange: () => setModal({ ...modal, ahora: v }) }), t))),
       modal.tipo === "adelanto" && E("div", { style: { fontSize: 12.5, color: C.suave, marginTop: 8 } }, "Se descontar\xE1 solo de la pr\xF3xima quincena que le pagues."),
+      modal.tipo === "regalia" && E("div", { style: { fontSize: 12.5, color: C.suave, marginTop: 8 } }, "Se paga aparte: no toca ninguna quincena. La ley la pide a m\xE1s tardar el 20 de diciembre (sueldo mensual \xD7 meses trabajados en el a\xF1o \xF7 12)."),
       (modal.tipo !== "incentivo" || modal.ahora) && E("div", null,
         E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginTop: 12 } },
           E("div", null, lbl("Fecha del pago"), E("input", { type: "date", value: modal.fecha, onChange: (e) => setModal({ ...modal, fecha: e.target.value }), style: inp })),
@@ -15130,7 +15132,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
         E("select", { value: d.emp ? d.emp.id : d.empId || "", onChange: (e) => setAjusteDet({ ...ajusteDet, [d.g.id]: { ...(ajusteDet[d.g.id] || {}), emp: (datos.empleados || []).find((x) => String(x.id) === e.target.value) || null } }), style: { ...inp, width: 170, padding: "6px 8px" } },
           E("option", { value: "" }, "\xBFA qui\xE9n?"), activos.map((e) => E("option", { key: e.id, value: e.id }, e.nombre))),
         E("select", { value: d.tipo, onChange: (e) => setAjusteDet({ ...ajusteDet, [d.g.id]: { ...(ajusteDet[d.g.id] || {}), tipo: e.target.value } }), style: { ...inp, width: 130, padding: "6px 8px" } },
-          [["quincena", "Quincena"], ["comision", "Comisiones"], ["adelanto", "Adelanto"], ["incentivo", "Pago extra / incentivo"]].map(([v, t]) => E("option", { key: v, value: v }, t))),
+          [["quincena", "Quincena"], ["comision", "Comisiones"], ["adelanto", "Adelanto"], ["incentivo", "Pago extra / incentivo"], ["regalia", "Regal\xEDa pascual"]].map(([v, t]) => E("option", { key: v, value: v }, t))),
         (d.tipo === "quincena" || d.tipo === "comision") && E("select", { value: d.periodo, onChange: (e) => setAjusteDet({ ...ajusteDet, [d.g.id]: { ...(ajusteDet[d.g.id] || {}), periodo: e.target.value } }), style: { ...inp, width: 200, padding: "6px 8px" } },
           [-2, -1, 0, 1].map((k) => moverPeriodoNomina(periodoQuincena(d.g.fecha), k)).concat(d.periodo).filter((x, i, a) => a.indexOf(x) === i).map((p) => E("option", { key: p, value: p }, nombrePeriodoNomina(p)))),
         E("button", { onClick: () => pasarANomina(d), style: { ...btnV, padding: "6px 12px", fontSize: 13 } }, "Pasar a n\xF3mina"),
@@ -15178,18 +15180,19 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
             r.comFalta > 0 && E("div", { style: { display: "flex", alignItems: "center", gap: 8, background: "#fff7e6", border: "1px solid #f5d48a", borderRadius: 8, padding: "6px 10px", marginTop: 4, fontSize: 12.5, color: "#8a5a00" } },
               E("span", { style: { flex: 1 } }, "Comisiones sin pagar: " + dinero(r.comFalta) + " (la 2da quincena se pag\xF3 sin ellas)"),
               E("button", { onClick: () => setModal({ tipo: "comision", emp, periodo: pQ2, monto: String(r.comFalta), fecha: fechaLocal(), metodo: "transferencia", nota: "Comisiones de " + nombreMes, gasto: true }), style: { ...btnV, padding: "4px 10px", fontSize: 12 } }, "Pagar"))),
-          seccion("Adelantos e incentivos del mes"),
+          seccion(r.regMes ? "Adelantos, incentivos y regal\xEDa del mes" : "Adelantos e incentivos del mes"),
           r.delMes.length === 0 ? E("div", { style: { fontSize: 12.5, color: C.suave, padding: "2px 0" } }, "Ninguno.")
             : r.delMes.map((m) => E("div", { key: m.id, style: { display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, padding: "2px 0" } },
               E("span", { style: { color: C.suave, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, fechaCorta(m.fecha) + " \xB7 " + NOMINA_TIPOS[m.tipo][0] + (m.nota ? " \xB7 " + m.nota : "")
                 + (m.liquidado_en ? " \xB7 ya aplicado" : m.tipo === "adelanto" ? " \xB7 se descuenta" : !m.pagado_ahora ? " \xB7 se suma" : " \xB7 pagado")),
-              E("b", { style: { color: m.tipo === "adelanto" ? "#b45309" : "#7c3aed", whiteSpace: "nowrap" } }, (m.tipo === "adelanto" ? "\u2212" : "+") + dinero(m.monto)))),
+              E("b", { style: { color: m.tipo === "adelanto" ? "#b45309" : m.tipo === "regalia" ? "#0e7490" : "#7c3aed", whiteSpace: "nowrap" } }, (m.tipo === "adelanto" ? "\u2212" : "+") + dinero(m.monto)))),
           E("div", { style: { borderTop: "2px solid " + C.borde, marginTop: 10, paddingTop: 8 } },
-            fila("Total del mes (sueldo" + (conCom ? " + comisiones" : "") + (r.incMes ? " + incentivos" : "") + ")", dinero(r.totalMes), C.texto, true),
+            fila("Total del mes (sueldo" + (conCom ? " + comisiones" : "") + (r.incMes ? " + incentivos" : "") + (r.regMes ? " + regal\xEDa" : "") + ")", dinero(r.totalMes), C.texto, true),
             fila("Ya pagado", dinero(r.pagadoMes + r.adeMes), C.verde)),
           E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 12 } },
             E("button", { className: "pc-btn-suave", onClick: () => setModal({ tipo: "adelanto", emp, monto: "", fecha: fechaLocal(), metodo: "efectivo", nota: "", gasto: true }) }, "Adelanto"),
             E("button", { className: "pc-btn-suave", onClick: () => setModal({ tipo: "incentivo", emp, monto: "", fecha: fechaLocal(), metodo: "efectivo", nota: "", gasto: true, ahora: false }) }, "Incentivo"),
+            String(mes).slice(5, 7) === "12" && E("button", { className: "pc-btn-suave", onClick: () => setModal({ tipo: "regalia", emp, monto: "", fecha: fechaLocal(), metodo: "transferencia", nota: "", gasto: true }) }, "Regal\xEDa"),
             E("button", { className: "pc-btn-suave", onClick: () => setVerEmp(verEmp === emp.id ? null : emp.id) }, verEmp === emp.id ? "Cerrar" : "Historial"),
             E("button", { className: "pc-btn-suave", onClick: () => setEditEmp({ ...emp, sueldo_mensual: String(emp.sueldo_mensual) }) }, "Editar")),
           verEmp === emp.id && E("div", { style: { marginTop: 12, borderTop: "1px solid " + C.borde, paddingTop: 10 } },
