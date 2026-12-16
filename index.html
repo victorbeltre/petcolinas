@@ -14955,7 +14955,8 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
       const pagaAhora = m.tipo !== "incentivo" || m.ahora;
       // El gasto de nomina va al mes del periodo que paga (1ra/2da quincena de octubre pagada el 1 de noviembre = octubre).
       const perM = m.periodo || periodoQuincena(m.fecha);
-      if (pagaAhora && m.gasto) gastoId = anotarGasto(m.fecha, m.tipo === "quincena" ? "Pago de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "comision" ? "Comisiones de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "regalia" ? "Regal\xEDa pascual " + String(m.fecha).slice(0, 4) : m.tipo === "adelanto" ? "Adelanto de n\xF3mina" : "Incentivo de n\xF3mina", monto, m.metodo, perM.slice(0, 7));
+      /* "Lo pago un socio" (regalia 2026): queda en Nomina, pero no es gasto de PetColinas ni sale de la caja. */
+      if (pagaAhora && m.gasto && m.metodo !== "socio") gastoId = anotarGasto(m.fecha, m.tipo === "quincena" ? "Pago de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "comision" ? "Comisiones de n\xF3mina — " + nombrePeriodoNomina(perM) : m.tipo === "regalia" ? "Regal\xEDa pascual " + String(m.fecha).slice(0, 4) : m.tipo === "adelanto" ? "Adelanto de n\xF3mina" : "Incentivo de n\xF3mina", monto, m.metodo, perM.slice(0, 7));
       await llamar("pc_nomina_registrar", { p_m: { empleado_id: m.emp.id, tipo: m.tipo, fecha: m.fecha, periodo: perM, monto, metodo: m.metodo,
         nota: m.nota || null, pagado_ahora: pagaAhora, gasto_id: gastoId, detalle: m.detalle || {}, liquida: m.liquida || [] } });
       setModal(null); await cargar();
@@ -15062,11 +15063,11 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
       (modal.tipo !== "incentivo" || modal.ahora) && E("div", null,
         E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginTop: 12 } },
           E("div", null, lbl("Fecha del pago"), E("input", { type: "date", value: modal.fecha, onChange: (e) => setModal({ ...modal, fecha: e.target.value }), style: inp })),
-          E("div", null, lbl("M\xE9todo"), E("select", { value: modal.metodo, onChange: (e) => setModal({ ...modal, metodo: e.target.value }), style: inp },
-            [["transferencia", "Transferencia"], ["efectivo", "Efectivo"], ["cheque", "Cheque"]].map(([v, t]) => E("option", { key: v, value: v }, t)))),
+          E("div", null, lbl("M\xE9todo"), E("select", { value: modal.metodo, onChange: (e) => setModal({ ...modal, metodo: e.target.value, gasto: e.target.value === "socio" ? false : modal.metodo === "socio" ? true : modal.gasto }), style: inp },
+            [["transferencia", "Transferencia"], ["efectivo", "Efectivo"], ["cheque", "Cheque"], ["socio", "Lo pag\xF3 un socio (no sale de PetColinas)"]].map(([v, t]) => E("option", { key: v, value: v }, t)))),
           modal.tipo === "quincena" && E("div", null, lbl("Nota"), E("input", { value: modal.nota, onChange: (e) => setModal({ ...modal, nota: e.target.value }), style: inp }))),
         E("label", { style: { display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, marginTop: 12, cursor: "pointer" } },
-          E("input", { type: "checkbox", checked: modal.gasto, onChange: (e) => setModal({ ...modal, gasto: e.target.checked }), style: { marginTop: 2 } }),
+          E("input", { type: "checkbox", checked: modal.gasto && modal.metodo !== "socio", disabled: modal.metodo === "socio", onChange: (e) => setModal({ ...modal, gasto: e.target.checked }), style: { marginTop: 2 } }),
           E("span", null, E("b", null, "Anotar en Gastos"), " como “N\xF3mina”, sin el nombre de la persona, para que salga del flujo de caja."))),
       E("div", { style: { display: "flex", gap: 8, marginTop: 14 } },
         E("button", { disabled: ocupado, onClick: () => modal.tipo === "quincena" ? (q.neto < 0 ? avisar("El total a pagar sale negativo: revisa los adelantos.", "error")
