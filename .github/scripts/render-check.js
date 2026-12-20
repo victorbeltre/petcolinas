@@ -78,7 +78,7 @@ const propsFact = { ventas, setVentas() {}, deleteVenta() {}, clientes,
   tarifasGrooming: sandbox.TARIFAS_GROOMING, tarifasVet: sandbox.TARIFAS_VET, inventario: [] };
 
 render("Facturas (lista)", sandbox.Facturas, propsFact);
-// Avisos del sistema (M44): panel del Dashboard, pestaña y cada fila.
+// Avisos del sistema (M45): panel del Dashboard, pestaña y cada fila.
 const avisoPrueba = { id: 1, creado: "2026-12-20T18:00:00Z", tipo: "inventario", titulo: "Anicedan: stock de 2 a 1",
   detalle: "Conteo fisico", autor: "Claude", leido_por: [] };
 const avPrueba = { avisos: [avisoPrueba], sinVer: [avisoPrueba], cargado: true, correo: "admin@petcolinas.com",

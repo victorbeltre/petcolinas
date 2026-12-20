@@ -2230,6 +2230,68 @@ function gruposRecuperar(clientes, ventas, hoyStr) {
 }
 // Recurrente = 2 o mas visitas en 12 meses. "Por recuperar" = entre 45 dias y un año sin venir.
 const esPorRecuperar = (g) => g.visitas >= 2 && g.dias >= 45 && g.dias <= 365;
+// ─── MUESTRAS DE REGALO SEGUN LO QUE GASTA EL CLIENTE (M44, 20 dic 2026) ─────
+// Victor: que la app recomiende a que clientes regalarles una muestra, segun lo
+// que gastan con nosotros. Muestra = producto del inventario con uso "muestra" y
+// stock. El gasto es el del DUEÑO (todas sus mascotas, por telefono) en los
+// ultimos 12 meses, con la misma atribucion de ventas que gruposRecuperar.
+// Umbrales sacados de los datos reales (dic 2026, 306 dueños con ventas
+// atribuidas): mitad gasta menos de ~2,900; el 25% de arriba pasa de ~5,400;
+// el 10% de arriba pasa de ~10,800. Asi:
+//   >= 10,000 en 12 meses -> "Regalale una muestra" (los que mas gastan)
+//   5,000 a 9,999         -> "Si sobran muestras" (despues de los primeros)
+//   menos                 -> no se sugiere nada
+// Un mismo dueño no recibe otra muestra antes de 90 dias.
+const MUESTRA_GASTO_ALTO = 10000;
+const MUESTRA_GASTO_MEDIO = 5000;
+const MUESTRA_DIAS_ENTRE = 90;
+const esProductoMuestra = (p) => !!p && p.uso === "muestra";
+function muestrasDisponibles(inventario) {
+  return (inventario || []).filter((p) => esProductoMuestra(p) && Number(p.stock) > 0)
+    .sort((a, b) => (Number(b.stock) || 0) - (Number(a.stock) || 0));
+}
+// Ultima vez que alguna de estas mascotas se llevo una muestra (YYYY-MM-DD o "").
+function ultimaMuestraDe(mascotas, ventas, inventario) {
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+  const ids = new Set((inventario || []).filter(esProductoMuestra).map((p) => String(p.id)));
+  const noms = (mascotas || []).map(norm).filter((n) => n.length >= 3);
+  let ultima = "";
+  (ventas || []).forEach((v) => {
+    const cl = norm(v.cliente), f = String(v.fecha || "").slice(0, 10);
+    if (!f || f <= ultima || !noms.some((n) => cl === n || cl.startsWith(n + " "))) return;
+    const its = Array.isArray(v.items) ? v.items : [];
+    if (its.some((it) => (it.prodId != null && ids.has(String(it.prodId))) || /muestra de regalo/i.test(String(it.nombre || ""))) ||
+        /muestra de regalo/i.test(String(v.servicio || v.descripcion || ""))) ultima = f;
+  });
+  return ultima;
+}
+// grupos = gruposRecuperar(clientes, ventas, hoy) (calcularlo una vez y pasarlo).
+function sugerenciaMuestra(clienteCRM, grupos, ventas, inventario, hoyStr) {
+  if (!clienteCRM) return null;
+  const muestras = muestrasDisponibles(inventario);
+  if (!muestras.length) return null;
+  const tel = String(clienteCRM.telefono || "").replace(/\D/g, "").slice(-10);
+  if (tel.length !== 10) return null;
+  const g = (grupos || []).find((x) => x.tel === tel);
+  if (!g || g.gasto < MUESTRA_GASTO_MEDIO) return null;
+  const ultima = ultimaMuestraDe(g.mascotas, ventas, inventario);
+  const dias = ultima ? Math.round((new Date((hoyStr || hoy()) + "T12:00:00") - new Date(ultima + "T12:00:00")) / 864e5) : null;
+  return {
+    nivel: g.gasto >= MUESTRA_GASTO_ALTO ? "alto" : "medio",
+    gasto: g.gasto, visitas: g.visitas, duenio: g.duenio, mascotas: g.mascotas, muestras,
+    ultimaMuestra: ultima, puedeOtra: dias == null || dias >= MUESTRA_DIAS_ENTRE,
+    proximaFecha: ultima ? fechaLocal(new Date(new Date(ultima + "T12:00:00").getTime() + MUESTRA_DIAS_ENTRE * 864e5)) : ""
+  };
+}
+// Lista para el admin: a quien darle las muestras que hay, de mas a menos gasto.
+// Solo dueños que vinieron en los ultimos 60 dias (es probable que vuelvan pronto).
+function candidatosMuestra(grupos, ventas, inventario) {
+  return (grupos || [])
+    .filter((g) => g.gasto >= MUESTRA_GASTO_MEDIO && g.dias <= 60)
+    .map((g) => ({ ...g, ultimaMuestra: ultimaMuestraDe(g.mascotas, ventas, inventario) }))
+    .filter((g) => !g.ultimaMuestra || Math.round((Date.now() - new Date(g.ultimaMuestra + "T12:00:00")) / 864e5) >= MUESTRA_DIAS_ENTRE)
+    .sort((a, b) => b.gasto - a.gasto);
+}
 function msgBienvenida(c, lineas, total) {
   const ls = Array.isArray(lineas) ? lineas : [];
   const bloque = ls.length === 0
@@ -4734,7 +4796,7 @@ function BloqueAbono({ aCobrar, monto, setMonto, forma, setForma, recibido, setR
 // Aviso del Dashboard: a quién toca recordarle hoy que termine de saldar.
 // Sale solo el día que Victor puso al registrar el abono (o después, si no se
 // atendió). Trae el WhatsApp ya escrito con el saldo real, no con el total.
-// ─── AVISOS DEL SISTEMA (M44, 20 dic 2026) ──────────────────────────────────
+// ─── AVISOS DEL SISTEMA (M45, 20 dic 2026) ──────────────────────────────────
 // Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que
 // cuando ella entre ya vea esas notificaciones de todo lo que ha pasado".
 // Cada cambio hecho FUERA de la pantalla de Laura (conteo fisico por voz,
@@ -9259,7 +9321,7 @@ function PortalCaja({ session, onLogout, ventas, setVentas, deleteVenta, cliente
 
 function PetColinasApp({ session, onLogout }) {
   const [tab, setTab] = useState("dashboard");
-  const avisosPC = usePcAvisos();   // M44: avisos del sistema para quien entra (Laura)
+  const avisosPC = usePcAvisos();   // M45: avisos del sistema para quien entra (Laura)
   useEffect(() => { const ir = () => setTab("caja"); window.addEventListener("pc-ir-a-caja", ir); return () => window.removeEventListener("pc-ir-a-caja", ir); }, []);
   const [showPendModal, setShowPendModal] = useState(false);
   const [dbReady, setDbReady] = useState(false);
@@ -9540,7 +9602,7 @@ function PetColinasApp({ session, onLogout }) {
     syncStatus, lastSync, sincronizar: sincronizarAhora, sincronizando: pollingSync,
     avisosN: avisosPC.sinVer.length
   }), /* @__PURE__ */ React.createElement("div", { style: { maxWidth: 1200, margin: "0 auto", padding: "28px 24px" } }, tab === "dashboard" && React.createElement(PanelAvisosNuevos, { av: avisosPC, setTab }), tab === "avisos" && React.createElement(TabAvisos, { av: avisosPC }), tab === "dashboard" && React.createElement(AvisoAntiparasitarios, { seguimientos, clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoAbonosPorCobrar, { ventas, clientes: todosClientes, setTab }), tab === "dashboard" && React.createElement(AvisoLlamadasSofia, { setTab }), tab === "dashboard" && React.createElement(AvisoCitasProximas, { citas, setCitas, clientes: todosClientes }), tab === "dashboard" && React.createElement(AvisoReactivacion, { clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoCambiosFacturas, { session }), tab === "dashboard" && React.createElement(AvisoFechasFuturas, { ventas, setVentas }), tab === "dashboard" && React.createElement(AvisoRespaldo, null), tab === "dashboard" && React.createElement(AvisoClientesNuevos, { clientes: todosClientes, notifLeidas, setTab }), tab === "dashboard" && React.createElement(AvisoCandidatosNuevos, { setTab }), tab === "dashboard" && (ventasLoaded ? /* @__PURE__ */ React.createElement(Dashboard, { totalVentas, totalEgresos, utilidad, totalNomina, totalGastos, ventasMes, comisionesGrm, comisionesVet, comisionesValen, comGrmSistema, comVetSistema, comAyleinSistema, comValenSistema, COM_GRM_EXCEL_MARZO, COM_VET_EXCEL_MARZO, seguimientos, clientes, ventas, inventario: todoInventario, setVentas, setTab, citas, gastos, pagosNom }) : /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: "70px 24px", color: "#5a6472" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "⏳"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 15, fontWeight: 700, marginBottom: 6 } }, "Sincronizando con Supabase…"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12 } }, "Los n\xFAmeros ser\xE1n los mismos que en el Google Sheets"))),
-        tab === "agenda" && /* @__PURE__ */ React.createElement(Agenda, { citas, setCitas, deleteCita: deleteCitaRow, clientes: todosClientes, ventas, setVentas, tarifasGrooming, tarifasVet, setTab, refetchCitasAgenda: refetchCitas }), /* @__PURE__ */ React.createElement("div", { key: "t-ventas", style: { display: tab === "ventas" ? "" : "none" } }, /* @__PURE__ */ React.createElement(Ventas, { ventas, setVentas, deleteVenta, inventario, setInventario, clientes: todosClientes, setClientes, citas, setCitas, paquetes, setPaquetes, setTab, setCrmClienteInicial, clienteVentaInicial: crmClienteInicial, clearClienteVentaInicial: clearCrmClienteInicial, tarifasGrooming, tarifasVet, setSeguimientos })), /* @__PURE__ */ React.createElement("div", { key: "t-clientes", style: { display: tab === "clientes" ? "" : "none" } }, /* @__PURE__ */ React.createElement(CRM, { clientes: todosClientes, setClientes, deleteCliente, onVirtualFusion: () => setVirtualFusionVer(v => v+1), ventas, setVentas, clienteInicial: crmClienteInicial, onClearClienteInicial: clearCrmClienteInicial, setTab, setCrmClienteInicial, historias, setHistorias: setHistoriasRaw, deleteHistoria, citas, setCitas })), tab === "seguimientos" && /* @__PURE__ */ React.createElement(Seguimientos, { seguimientos, setSeguimientos, clientes, ventas, pushHistorial, snapSeguimientos: seguimientos }), tab === "inventario" && /* @__PURE__ */ React.createElement(Inventario, { inventario: todoInventario, setInventario, ventas, deleteInv, refetchInventario }), tab === "nomina" && React.createElement(NominaSegura, { ventas, gastos, setGastos, pagosNom, ventasMes, mesActual, inventario: todoInventario }), tab === "precios" && React.createElement(PreciosSegura, null), tab === "gastos" && /* @__PURE__ */ React.createElement(Gastos, { gastos, setGastos }), tab === "facturas" && /* @__PURE__ */ React.createElement(Facturas, { ventas, setVentas, deleteVenta, clientes: todosClientes, citas, setCitas, historias, tarifasGrooming, tarifasVet, inventario: todoInventario }), tab === "importar" && React.createElement(ExportarExcel, { ventas, gastos, clientes: todosClientes, pagosNom, empleados, inventario: todoInventario, citas, seguimientos, tarifasGrooming, tarifasVet }), tab === "reportes" && /* @__PURE__ */ React.createElement(Reportes, { ventas, gastos, pagosNom, empleados }),
+        tab === "agenda" && /* @__PURE__ */ React.createElement(Agenda, { citas, setCitas, deleteCita: deleteCitaRow, clientes: todosClientes, ventas, setVentas, tarifasGrooming, tarifasVet, setTab, refetchCitasAgenda: refetchCitas }), /* @__PURE__ */ React.createElement("div", { key: "t-ventas", style: { display: tab === "ventas" ? "" : "none" } }, /* @__PURE__ */ React.createElement(Ventas, { ventas, setVentas, deleteVenta, inventario, setInventario, clientes: todosClientes, setClientes, citas, setCitas, paquetes, setPaquetes, setTab, setCrmClienteInicial, clienteVentaInicial: crmClienteInicial, clearClienteVentaInicial: clearCrmClienteInicial, tarifasGrooming, tarifasVet, setSeguimientos })), /* @__PURE__ */ React.createElement("div", { key: "t-clientes", style: { display: tab === "clientes" ? "" : "none" } }, /* @__PURE__ */ React.createElement(CRM, { clientes: todosClientes, setClientes, deleteCliente, onVirtualFusion: () => setVirtualFusionVer(v => v+1), ventas, setVentas, clienteInicial: crmClienteInicial, onClearClienteInicial: clearCrmClienteInicial, setTab, setCrmClienteInicial, historias, setHistorias: setHistoriasRaw, deleteHistoria, citas, setCitas })), tab === "seguimientos" && /* @__PURE__ */ React.createElement(Seguimientos, { seguimientos, setSeguimientos, clientes, ventas, pushHistorial, snapSeguimientos: seguimientos }), tab === "inventario" && /* @__PURE__ */ React.createElement(Inventario, { inventario: todoInventario, setInventario, ventas, deleteInv, refetchInventario, clientes: todosClientes }), tab === "nomina" && React.createElement(NominaSegura, { ventas, gastos, setGastos, pagosNom, ventasMes, mesActual, inventario: todoInventario }), tab === "precios" && React.createElement(PreciosSegura, null), tab === "gastos" && /* @__PURE__ */ React.createElement(Gastos, { gastos, setGastos }), tab === "facturas" && /* @__PURE__ */ React.createElement(Facturas, { ventas, setVentas, deleteVenta, clientes: todosClientes, citas, setCitas, historias, tarifasGrooming, tarifasVet, inventario: todoInventario }), tab === "importar" && React.createElement(ExportarExcel, { ventas, gastos, clientes: todosClientes, pagosNom, empleados, inventario: todoInventario, citas, seguimientos, tarifasGrooming, tarifasVet }), tab === "reportes" && /* @__PURE__ */ React.createElement(Reportes, { ventas, gastos, pagosNom, empleados }),
     tab === "servicios" && React.createElement(TabServicios, { tarifasGrooming, setTarifasGrooming, tarifasVet, setTarifasVet }),
     tab === "llamadas" && React.createElement(Llamadas, null),
     tab === "whatsapp" && React.createElement(PantallaWhatsApp, null),
@@ -12264,6 +12326,32 @@ async function descontarStockVenta(lineas) {
   await devolver();
   return { ok: false, faltantes: [], error: "El inventario cambi\xF3 mientras se facturaba. Vuelve a intentarlo." };
 }
+// Aviso en Ventas: a este cliente se le puede regalar una muestra (o ya se le dio).
+function BannerMuestra({ sug, items = [], onAgregar }) {
+  const E = React.createElement;
+  const plata = (n) => "RD$ " + Math.round(Number(n) || 0).toLocaleString("es-DO");
+  const enVenta = sug.muestras.filter((p) => items.some((i) => String(i.prodId) === String(p.id)));
+  if (!sug.puedeOtra) {
+    return E("div", { style: { background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: "6px 12px", marginTop: 6, fontSize: 12, color: "#475569" } },
+      "\u{1F381} Ya se llev\xF3 una muestra el " + sug.ultimaMuestra.split("-").reverse().join("/") + ". La pr\xF3xima, a partir del " + sug.proximaFecha.split("-").reverse().join("/") + ".");
+  }
+  const alto = sug.nivel === "alto";
+  return E("div", { style: { background: alto ? "#fdf2f8" : "#fff7ed", border: "1.5px solid " + (alto ? "#db2777" : "#f59e0b"), borderRadius: 10, padding: "10px 14px", marginTop: 8 } },
+    E("div", { style: { fontWeight: 800, fontSize: 13, color: alto ? "#9d174d" : "#9a3412" } },
+      alto ? "\u{1F381} Reg\xE1lale una muestra" : "\u{1F381} Puede llevarse una muestra si sobran"),
+    E("div", { style: { fontSize: 12, color: "#334155", marginTop: 3, lineHeight: 1.45 } },
+      "Este cliente gast\xF3 " + plata(sug.gasto) + " en los \xFAltimos 12 meses (" + sug.visitas + (sug.visitas === 1 ? " visita" : " visitas") + "). " +
+      (alto ? "Est\xE1 entre los que m\xE1s gastan." : "Primero van los que gastan m\xE1s de " + plata(MUESTRA_GASTO_ALTO) + ".")),
+    E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 } },
+      sug.muestras.map((p) => {
+        const ya = enVenta.some((x) => String(x.id) === String(p.id));
+        return E("button", { key: p.id, type: "button", disabled: ya, onClick: () => onAgregar && onAgregar(p), style: {
+          background: ya ? "#e2e8f0" : "#fff", color: ya ? "#64748b" : "#9d174d", border: "1px solid " + (ya ? "#e2e8f0" : "#f9a8d4"),
+          borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: ya ? "default" : "pointer" } },
+          (ya ? "\u2713 " : "+ ") + p.nombre + " (quedan " + (Number(p.stock) || 0) + ")");
+      })),
+    E("div", { style: { fontSize: 11, color: "#64748b", marginTop: 6 } }, "Se agrega a la venta a RD$ 0 y baja del inventario al facturar."));
+}
 function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, clientes, setClientes, citas, setCitas, paquetes = [], setPaquetes, setTab, setCrmClienteInicial, clienteVentaInicial, clearClienteVentaInicial, tarifasGrooming = TARIFAS_GROOMING, tarifasVet = TARIFAS_VET, setSeguimientos }) {
   const [fecha, setFecha] = useState(hoy());
   const clienteVentaRef = useRef(null);
@@ -12316,6 +12404,9 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
   // Antes contaba toda venta con área "grooming", así que un corte de uñas o un
   // desenrede sumaban al programa de lealtad.
   const groomingLealtad = clienteEnCRM ? contarBanos(clienteEnCRM.nombreMascota, ventas, clientes) : 0;
+  // Muestra de regalo segun lo que gasta el dueño (M44, 20 dic 2026).
+  const gruposMuestra = useMemo(() => muestrasDisponibles(inventario).length ? gruposRecuperar(clientes, ventas, hoy()) : [], [clientes, ventas, inventario]);
+  const sugMuestra = sugerenciaMuestra(clienteEnCRM, gruposMuestra, ventas, inventario, hoy());
   const abrirCRM = () => {
     if (!setTab || !setCrmClienteInicial) return;
     setCrmClienteInicial(
@@ -13083,7 +13174,10 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       onMouseLeave: (e) => e.currentTarget.style.opacity = "1"
     },
     clienteEnCRM ? "\u{1F464} Ver en CRM" : "\u2795 Crear en CRM"
-  )), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: cliente, clientes }), groomingLealtad >= 10 && groomingLealtad % 10 === 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#d1fae5", border: "2px solid #059669", borderRadius: 10, padding: "10px 14px", marginTop: 8, display: "flex", gap: 10, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\uD83C\uDF89"), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, color: "#065f46", fontSize: 13 } }, "\u00A1BA\xD1O GRATIS DISPONIBLE!"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#047857" } }, groomingLealtad + " ba\xF1os acumulados \u2014 \u00A1Este ba\xF1o va gratis!"))), groomingLealtad > 0 && groomingLealtad % 10 !== 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#fffbea", border: "1.5px solid #f0c030", borderRadius: 8, padding: "6px 12px", marginTop: 6, fontSize: 12, fontWeight: 700, color: "#b8860b", display: "flex", alignItems: "center", gap: 6 } }, "\uD83D\uDC3E Lealtad: " + (groomingLealtad % 10) + "/10 ba\xF1os \u2014 faltan " + (10 - groomingLealtad % 10) + " para el gratis")), items.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 12, padding: "14px 16px", marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, marginBottom: 10, color: C.negro } }, "\u{1F6D2} Servicios / productos en esta venta"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, items.map((item) => /* @__PURE__ */ React.createElement("div", { key: item.id, style: {
+  )), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: cliente, clientes }), groomingLealtad >= 10 && groomingLealtad % 10 === 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#d1fae5", border: "2px solid #059669", borderRadius: 10, padding: "10px 14px", marginTop: 8, display: "flex", gap: 10, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\uD83C\uDF89"), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, color: "#065f46", fontSize: 13 } }, "\u00A1BA\xD1O GRATIS DISPONIBLE!"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#047857" } }, groomingLealtad + " ba\xF1os acumulados \u2014 \u00A1Este ba\xF1o va gratis!"))), groomingLealtad > 0 && groomingLealtad % 10 !== 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#fffbea", border: "1.5px solid #f0c030", borderRadius: 8, padding: "6px 12px", marginTop: 6, fontSize: 12, fontWeight: 700, color: "#b8860b", display: "flex", alignItems: "center", gap: 6 } }, "\uD83D\uDC3E Lealtad: " + (groomingLealtad % 10) + "/10 ba\xF1os \u2014 faltan " + (10 - groomingLealtad % 10) + " para el gratis"), sugMuestra && React.createElement(BannerMuestra, { sug: sugMuestra, items, onAgregar: (p) => {
+    if (items.some((i) => String(i.prodId) === String(p.id))) return avisar("Esa muestra ya est\xE1 en la venta.");
+    setItems([...items, { id: Date.now(), tipo: "farmacia", area: "farmacia", nombre: p.nombre + " (muestra de regalo)", precio: 0, descPct: 0, descuento: 0, subtotal: 0, comision: 0, qty: 1, prodId: p.id, desdeInv: true }]);
+  } })), items.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 12, padding: "14px 16px", marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, marginBottom: 10, color: C.negro } }, "\u{1F6D2} Servicios / productos en esta venta"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, items.map((item) => /* @__PURE__ */ React.createElement("div", { key: item.id, style: {
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
@@ -13555,7 +13649,7 @@ function lineasDesdeFactura(datos, inventario) {
 // la cantidad comprada como stock inicial y sin codigo (lo pone la base).
 // Uso de cada producto (M37): venta al cliente, consulta veterinaria, o operacion del negocio.
 function usoPorDefecto(cat) { return cat === "farmaco" ? "consulta" : (cat === "insumo" || cat === "papeleria") ? "operacion" : "venta"; }
-const USOS_INV = [["venta", "\u{1F6CD}\uFE0F Venta al cliente"], ["consulta", "\u{1FA7A} Consulta veterinaria"], ["operacion", "\u{1F9FD} Operaci\xF3n del negocio"]];
+const USOS_INV = [["venta", "\u{1F6CD}\uFE0F Venta al cliente"], ["consulta", "\u{1FA7A} Consulta veterinaria"], ["operacion", "\u{1F9FD} Operaci\xF3n del negocio"], ["muestra", "\u{1F381} Muestra para regalar"]];
 function filaInventarioDesdeLinea(l, cab, existente, idNuevo) {
   const costo = l.costo === "" ? null : Number(l.costo) || 0;
   const pventa = l.pventa === "" ? null : Number(l.pventa) || 0;
@@ -14041,7 +14135,7 @@ function ListaCompras({ inventario = [] }) {
 }
 function ExportarInventario({ inventario = [] }) {
   const E = React.createElement;
-  const USO_TXT = { venta: "Venta al cliente", consulta: "Consulta veterinaria", operacion: "Operación del negocio" };
+  const USO_TXT = { venta: "Venta al cliente", consulta: "Consulta veterinaria", operacion: "Operación del negocio", muestra: "Muestra para regalar" };
   const numOrEmpty = (v) => (v === null || v === undefined || v === "" || !isFinite(Number(v))) ? "" : Number(v);
   const limpio = (lbl) => String(lbl || "").replace(/^[^A-Za-zÁÉÍÓÚáéíóúÑñ]+/, "");
   const ordenCat = (c) => { const i = CATEGORIAS_INV.findIndex(([v]) => v === c); return i < 0 ? 99 : i; };
@@ -14290,6 +14384,7 @@ function UsoInventario({ inventario = [], setInventario }) {
       tarjeta("Venta al cliente", cuenta("venta"), "#1a6b3a"),
       tarjeta("Consulta veterinaria", cuenta("consulta"), "#0e7490"),
       tarjeta("Operación del negocio", cuenta("operacion"), "#b45309"),
+      tarjeta("Muestras para regalar", cuenta("muestra"), "#be185d"),
       tarjeta("Sin clasificar", sinUso, "#9aa3ab")),
     E(Input, { label: "Buscar producto", value: busca, onChange: setBusca }),
     E("div", { style: { overflowX: "auto", marginTop: 10, maxHeight: 420, overflowY: "auto" } },
@@ -14307,7 +14402,37 @@ function UsoInventario({ inventario = [], setInventario }) {
           E("td", { style: { padding: "7px 10px", textAlign: "center" } }, E("input", { type: "checkbox", checked: p.itbis !== false, onChange: (e) => cambiarItbis(p, e.target.checked), title: "Lleva ITBIS" })),
           ))))));
 }
-function Inventario({ inventario, setInventario, ventas, deleteInv, refetchInventario, sinCostos = false }) {
+// Lista para el admin (M44): a quien darle las muestras que quedan, de mas a menos gasto.
+function MuestrasSugeridas({ inventario = [], ventas = [], clientes = [] }) {
+  const E = React.createElement;
+  const [abierta, setAbierta] = useState(false);
+  const muestras = muestrasDisponibles(inventario);
+  const lista = useMemo(() => abierta && muestras.length ? candidatosMuestra(gruposRecuperar(clientes, ventas, hoy()), ventas, inventario) : [], [abierta, clientes, ventas, inventario]);
+  const plata = (n) => "RD$ " + Math.round(Number(n) || 0).toLocaleString("es-DO");
+  const unidades = muestras.reduce((s, p) => s + (Number(p.stock) || 0), 0);
+  return E(Card, { style: { marginBottom: 20 } },
+    E("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" } },
+      E("div", null,
+        E("div", { style: { fontWeight: 700, fontSize: 15 } }, "\u{1F381} \xBFA qui\xE9n regalar las muestras?"),
+        E("div", { style: { fontSize: 12.5, color: C.grisd } }, muestras.length
+          ? unidades + " muestra(s) en inventario: " + muestras.map((p) => p.nombre + " (" + p.stock + ")").join(", ") + ". Clientes que vinieron en los \xFAltimos 60 d\xEDas, de m\xE1s a menos gasto en 12 meses."
+          : "No hay productos marcados como \u201CMuestra para regalar\u201D con stock. M\xE1rcalos en \u201CUso de cada producto\u201D.")),
+      muestras.length > 0 && E("button", { onClick: () => setAbierta(!abierta), style: { background: "#fff", color: "#9d174d", border: "1px solid #f9a8d4", borderRadius: 9, padding: "8px 14px", fontWeight: 700, cursor: "pointer" } },
+        abierta ? "Ocultar" : "Ver clientes sugeridos")),
+    abierta && E("div", { style: { marginTop: 12, overflowX: "auto" } },
+      lista.length === 0 ? E("div", { style: { fontSize: 13, color: C.grisd } }, "Ning\xFAn cliente reciente pasa de " + plata(MUESTRA_GASTO_MEDIO) + " en 12 meses sin haber recibido muestra.") :
+      E("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13 } },
+        E("thead", null, E("tr", { style: { background: "#f8f9fa" } }, ["", "Due\xF1o", "Mascotas", "Gasto 12 meses", "Visitas", "\xDAltima visita"].map((h) =>
+          E("th", { key: h, style: { padding: "7px 9px", textAlign: "left", color: C.grisd, fontSize: 11, textTransform: "uppercase" } }, h)))),
+        E("tbody", null, lista.slice(0, 40).map((g) => E("tr", { key: g.tel, style: { borderBottom: "1px solid #f1f3f5" } },
+          E("td", { style: { padding: "6px 9px" } }, g.gasto >= MUESTRA_GASTO_ALTO ? E("span", { style: { color: "#9d174d", fontWeight: 800, fontSize: 12 } }, "Regalar") : E("span", { style: { color: "#9a3412", fontSize: 12 } }, "Si sobran")),
+          E("td", { style: { padding: "6px 9px", fontWeight: 600 } }, capitalizar(g.duenio) || "\u2014"),
+          E("td", { style: { padding: "6px 9px" } }, g.mascotas.map(capitalizar).join(", ")),
+          E("td", { style: { padding: "6px 9px", fontWeight: 700 } }, plata(g.gasto)),
+          E("td", { style: { padding: "6px 9px" } }, g.visitas),
+          E("td", { style: { padding: "6px 9px" } }, g.ultimaVisita)))))));
+}
+function Inventario({ inventario, setInventario, ventas, deleteInv, refetchInventario, sinCostos = false, clientes = null }) {
   const [verFactura, setVerFactura] = useState(false);
   const [busca, setBusca] = useState("");
   const [form, setForm] = useState({ nombre: "", categoria: "farmaco", stock: "", stockMin: "", costo: "", pventa: "" });
@@ -14436,7 +14561,7 @@ function Inventario({ inventario, setInventario, ventas, deleteInv, refetchInven
   const nPendientes = Object.keys(pendientes).length + (hayBorrados ? 1 : 0);
   const CAT_COLORS = { farmaco: C.azul, alimento: C.verde, accesorio: C.gold, higiene: "#0891b2", insumo: C.naranja, papeleria: C.grisd, otro: C.grisd };
   const CAT_LABELS = Object.fromEntries(CATEGORIAS_INV.map(([v, l]) => [v, l]));
-  return /* @__PURE__ */ React.createElement("div", null, React.createElement(UsoInventario, { inventario, setInventario }), (sinCostos ? null : React.createElement(ExportarInventario, { inventario })), React.createElement(ListaCompras, { inventario }), (sinCostos ? null : /* @__PURE__ */ React.createElement(InventarioAnalytics, { inventario, ventas })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h2", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 26 } }, "Inventario"), /* @__PURE__ */ React.createElement("p", { style: { color: C.grisd, fontSize: 13 } }, "Farmacia, accesorios, insumos de grooming y productos de tienda")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" } }, /* @__PURE__ */ React.createElement("button", { onClick: () => setVerFactura(true), style: { background: C.azul, color: "#fff", border: "none", borderRadius: 10, padding: "10px 18px", fontWeight: 800, fontSize: 14, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 } }, "\u{1F4F7} Cargar factura de proveedor"), nPendientes > 0 && /* @__PURE__ */ React.createElement("button", { onClick: guardarTodo, style: {
+  return /* @__PURE__ */ React.createElement("div", null, React.createElement(UsoInventario, { inventario, setInventario }), (sinCostos ? null : React.createElement(ExportarInventario, { inventario })), React.createElement(ListaCompras, { inventario }), (sinCostos || !clientes ? null : React.createElement(MuestrasSugeridas, { inventario, ventas, clientes })), (sinCostos ? null : /* @__PURE__ */ React.createElement(InventarioAnalytics, { inventario, ventas })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h2", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 26 } }, "Inventario"), /* @__PURE__ */ React.createElement("p", { style: { color: C.grisd, fontSize: 13 } }, "Farmacia, accesorios, insumos de grooming y productos de tienda")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" } }, /* @__PURE__ */ React.createElement("button", { onClick: () => setVerFactura(true), style: { background: C.azul, color: "#fff", border: "none", borderRadius: 10, padding: "10px 18px", fontWeight: 800, fontSize: 14, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 } }, "\u{1F4F7} Cargar factura de proveedor"), nPendientes > 0 && /* @__PURE__ */ React.createElement("button", { onClick: guardarTodo, style: {
     background: C.verde,
     color: "#fff",
     border: "none",

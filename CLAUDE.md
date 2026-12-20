@@ -431,7 +431,7 @@ reservan su numero en la base al crearse. Si cambia fecha/mascota (cambia el id)
 mueve con `pc_mover_numero_factura`. Sin respuesta de la base cae al contador local de antes.
 Numeros viejos repetidos (antes del 2018) se dejan como estan; los nuevos son unicos (indice).
 
-## AVISOS DEL SISTEMA (M44, 20 dic 2026)
+## AVISOS DEL SISTEMA (M45, 20 dic 2026)
 Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que cuando ella entre ya
 vea esas notificaciones de todo lo que ha pasado". Laura entra con la cuenta de ADMIN.
 - Tabla `pc_avisos` (SOLO-ADMIN por RLS): creado, tipo (inventario|precio|venta|cliente|sistema),
