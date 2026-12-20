@@ -80,6 +80,32 @@ function secretoValido(esperado: string, recibido: string): boolean {
 
 const soloDigitos = (s: unknown) => String(s ?? "").replace(/\D/g, "");
 
+// Apellido(s) del tutor para la ficha (20 dic 2026). Hay muchas "Bella", "Luna",
+// "Coco": sin el apellido del tutor no se distinguen en el CRM. Regla: si el
+// nombre del tutor tiene 3+ palabras se toman las 2 ultimas, si tiene 2 la
+// ultima; se arrastran "de", "del", "la", "los"... ("Amelia de los Santos" ->
+// "de los Santos"). Si la mascota ya trae uno de esos apellidos no se toca.
+const PARTICULAS = new Set(["de", "del", "la", "las", "los", "y", "da", "di"]);
+const sinTilde = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const capital = (w: string) => PARTICULAS.has(w.toLowerCase()) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+function apellidosTutor(tutor: unknown): string[] {
+  const t = String(tutor ?? "").trim();
+  if (!t || t.startsWith("@")) return [];
+  const p = t.split(/\s+/).filter((w) => /[a-zA-Z\u00C0-\u017F]/.test(w));
+  if (p.length < 2) return [];
+  let i = p.length - (p.length >= 3 ? 2 : 1);
+  if (PARTICULAS.has(p[i].toLowerCase()) && p.length - i < 2) i = p.length - 1;
+  while (i > 1 && PARTICULAS.has(p[i - 1].toLowerCase())) i--;
+  return p.slice(i).map(capital);
+}
+function mascotaConApellido(mascota: unknown, tutor: unknown): string {
+  const m = String(mascota ?? "").trim().replace(/\s+/g, " ");
+  const ap = apellidosTutor(tutor);
+  if (!m || !ap.length) return m;
+  const yaTiene = ap.some((a) => !PARTICULAS.has(a.toLowerCase()) && sinTilde(m).split(" ").includes(sinTilde(a)));
+  return yaTiene ? m : m + " " + ap.join(" ");
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -97,6 +123,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const entrada = (body.cliente ?? {}) as Record<string, unknown>;
+  console.log("[form-intake] campos recibidos:", Object.keys(entrada).join(","));
   const cliente: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(entrada)) {
     if (COLUMNAS.has(k) && v !== null && v !== undefined && v !== "") cliente[k] = v;
@@ -115,7 +142,24 @@ Deno.serve(async (req: Request) => {
       .ilike("nombremascota", String(cliente.nombremascota ?? ""))
       .limit(50);
     const yaEsta = (previos ?? []).find((p) => soloDigitos(p.telefono).endsWith(tel.slice(-7)));
-    if (yaEsta) return json({ ok: true, id: yaEsta.id, duplicado: true }, 200);
+    if (yaEsta) {
+      // Si la ficha ya entro (el Apps Script viejo la inserta directo antes de
+      // llamar aqui) sin tutor, se completa: tutor y apellido en la mascota.
+      if (cliente.nombrepropietario) {
+        const { data: fila } = await supabase.from("pc_clientes")
+          .select("nombremascota, nombrepropietario").eq("id", yaEsta.id).maybeSingle();
+        if (fila && !String(fila.nombrepropietario ?? "").trim()) {
+          await supabase.from("pc_clientes").update({
+            nombrepropietario: cliente.nombrepropietario,
+            nombremascota: mascotaConApellido(fila.nombremascota, cliente.nombrepropietario),
+          }).eq("id", yaEsta.id);
+        }
+      }
+      return json({ ok: true, id: yaEsta.id, duplicado: true }, 200);
+    }
+  }
+  if (cliente.nombremascota && cliente.nombrepropietario) {
+    cliente.nombremascota = mascotaConApellido(cliente.nombremascota, cliente.nombrepropietario);
   }
 
   // El id es numerico y lo pone la app con Date.now(); aqui se hace igual para
