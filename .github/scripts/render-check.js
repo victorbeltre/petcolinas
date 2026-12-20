@@ -78,6 +78,14 @@ const propsFact = { ventas, setVentas() {}, deleteVenta() {}, clientes,
   tarifasGrooming: sandbox.TARIFAS_GROOMING, tarifasVet: sandbox.TARIFAS_VET, inventario: [] };
 
 render("Facturas (lista)", sandbox.Facturas, propsFact);
+// Avisos del sistema (M44): panel del Dashboard, pestaña y cada fila.
+const avisoPrueba = { id: 1, creado: "2026-12-20T18:00:00Z", tipo: "inventario", titulo: "Anicedan: stock de 2 a 1",
+  detalle: "Conteo fisico", autor: "Claude", leido_por: [] };
+const avPrueba = { avisos: [avisoPrueba], sinVer: [avisoPrueba], cargado: true, correo: "admin@petcolinas.com",
+  marcarVistos() {}, recargar() {} };
+render("Avisos (panel del Dashboard)", sandbox.PanelAvisosNuevos, { av: avPrueba, setTab() {} }, null, "cambio nuevo en el sistema");
+render("Avisos (pestaña)", sandbox.TabAvisos, { av: avPrueba }, null, "FilaAviso");
+render("Avisos (fila)", sandbox.FilaAviso, { a: avisoPrueba, visto: false, onVisto() {} }, null, "Anicedan: stock de 2 a 1");
 // facturaActual es el useState declarado justo después de "vista", así que se
 // localiza por posición relativa en vez de buscar "el primer null", que caía en
 // un hook interno de useSupabase y dejaba la prueba sin ejercitar la vista.

@@ -431,6 +431,19 @@ reservan su numero en la base al crearse. Si cambia fecha/mascota (cambia el id)
 mueve con `pc_mover_numero_factura`. Sin respuesta de la base cae al contador local de antes.
 Numeros viejos repetidos (antes del 2018) se dejan como estan; los nuevos son unicos (indice).
 
+## AVISOS DEL SISTEMA (M44, 20 dic 2026)
+Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que cuando ella entre ya
+vea esas notificaciones de todo lo que ha pasado". Laura entra con la cuenta de ADMIN.
+- Tabla `pc_avisos` (SOLO-ADMIN por RLS): creado, tipo (inventario|precio|venta|cliente|sistema),
+  titulo, detalle, entidad, entidad_id, autor, leido_por (correos que lo marcaron visto).
+  `pc_avisos_marcar_vistos(p_ids)` agrega el correo de la sesion sin pisar a los demas.
+- En la app: panel azul arriba del Dashboard con lo no visto, campana con el numero en la
+  cabecera y pestaña "Avisos del sistema" (grupo Operacion) con el historial por dia.
+- REGLA PARA CLAUDE: todo cambio que se haga en la base FUERA de la pantalla de Laura
+  (conteo fisico por voz, stock, precio, venta o ficha anotada a pedido de Victor) deja
+  un aviso en `pc_avisos` en el mismo trabajo. Sin numeros de tarjeta ni claves.
+- "Visto" es por correo: si Victor y Laura usaran el mismo usuario, compartirian lo visto.
+
 ## NOMINA CON CLAVE (M29, 29 oct 2026)
 Decision de Victor: Nomina se abre SIEMPRE con una clave propia (distinta a la del admin),
 aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".

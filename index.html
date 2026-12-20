@@ -2531,6 +2531,7 @@ const KPI = ({ label, val, color = C.verde, sub }) => /* @__PURE__ */ React.crea
 // vista. Agrupadas por el momento del dia en que se usan, el ojo va directo.
 const TABS = [
   { id: "dashboard", icon: "\u{1F4CA}", label: "Dashboard", grupo: "Operaci\xF3n" },
+  { id: "avisos", icon: "\u{1F4E3}", label: "Avisos del sistema", grupo: "Operaci\xF3n" },
   { id: "agenda", icon: "\u{1F4C5}", label: "Agenda", grupo: "Operaci\xF3n" },
   { id: "ventas", icon: "\u{1F4B0}", label: "Ventas", grupo: "Operaci\xF3n" },
   { id: "facturas", icon: "\u{1F4C4}", label: "Facturas", grupo: "Operaci\xF3n" },
@@ -4202,7 +4203,7 @@ function CuentasPorPagar({ gastos = [], setGastos, inventario = [], refetchInven
 // verde de ~170 px con seis renglones de estado apilados; ahora una franja de
 // 62 px: donde estoy, que dia es, lo que hay por cobrar, si esta sincronizado,
 // quien entro y salir. Lo mismo que antes, sin el espacio perdido.
-function CabeceraAdmin({ tab, setTab, abrirMenu, onLogout, pendientesN, pendientesMonto, syncStatus, lastSync, sincronizar, sincronizando }) {
+function CabeceraAdmin({ tab, setTab, abrirMenu, onLogout, pendientesN, pendientesMonto, syncStatus, lastSync, sincronizar, sincronizando, avisosN = 0 }) {
   const E = React.createElement;
   const t = TABS.find((x) => x.id === tab);
   const f = new Date().toLocaleDateString("es-DO", { weekday: "long", day: "numeric", month: "long" });
@@ -4219,6 +4220,13 @@ function CabeceraAdmin({ tab, setTab, abrirMenu, onLogout, pendientesN, pendient
         t ? t.label : "PetColinas"),
       E("div", { className: "pc-cab-ocultar-movil", style: { fontSize: 12.5, color: C.suave, marginTop: 1 } }, fecha)),
     E("div", { className: "pc-cab-acciones" },
+      E("button", {
+        onClick: () => setTab("avisos"), className: "pc-btn-suave",
+        title: avisosN > 0 ? avisosN + " aviso(s) del sistema sin ver" : "Avisos del sistema",
+        "aria-label": "Avisos del sistema",
+        style: { position: "relative", color: avisosN > 0 ? "#1a4fa0" : C.texto, borderColor: avisosN > 0 ? "#c7d7f5" : undefined,
+                 background: avisosN > 0 ? "#eef4ff" : undefined, fontWeight: avisosN > 0 ? 700 : undefined }
+      }, "\u{1F514}", avisosN > 0 ? " " + avisosN : ""),
       pendientesN > 0 && E("button", {
         onClick: () => setTab("cobros"), title: pendientesN + " venta(s) pendientes de cobro — ir a Cobros",
         style: { background: "#fdecec", color: "#b42318", border: "1px solid #f5c2c4", borderRadius: 999, padding: "6px 12px",
@@ -4726,6 +4734,134 @@ function BloqueAbono({ aCobrar, monto, setMonto, forma, setForma, recibido, setR
 // Aviso del Dashboard: a quién toca recordarle hoy que termine de saldar.
 // Sale solo el día que Victor puso al registrar el abono (o después, si no se
 // atendió). Trae el WhatsApp ya escrito con el saldo real, no con el total.
+// ─── AVISOS DEL SISTEMA (M44, 20 dic 2026) ──────────────────────────────────
+// Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que
+// cuando ella entre ya vea esas notificaciones de todo lo que ha pasado".
+// Cada cambio hecho FUERA de la pantalla de Laura (conteo fisico por voz,
+// ajustes de inventario o precio, ventas registradas a pedido de Victor) deja
+// una fila en `pc_avisos` (solo-admin por RLS). Al entrar, el Dashboard muestra
+// los que ella no ha visto y la campana de la cabecera los cuenta.
+// "Visto" es POR CORREO (`leido_por`): si Victor lo marca desde su usuario, a
+// Laura le sigue saliendo. Ojo: si dos personas entran con el MISMO correo,
+// comparten lo visto.
+const AVISO_TIPOS = {
+  inventario: { icono: "\u{1F4E6}", nombre: "Inventario", color: "#1a4fa0", fondo: "#e8effd" },
+  precio: { icono: "\u{1F3F7}\uFE0F", nombre: "Precio", color: "#b45309", fondo: "#fff4e5" },
+  venta: { icono: "\u{1F4B0}", nombre: "Venta", color: "#1a6b3a", fondo: "#e6f4ec" },
+  cliente: { icono: "\u{1F43E}", nombre: "Cliente", color: "#6d28d9", fondo: "#f3efff" },
+  sistema: { icono: "\u2699\uFE0F", nombre: "Sistema", color: "#5a6472", fondo: "#f4f5f6" }
+};
+function correoSesionPC() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem("pc_session") || "null");
+    return String((s && s.user && s.user.email) || "").toLowerCase();
+  } catch (e) { return ""; }
+}
+function avisoVistoPor(a, correo) {
+  return !!correo && Array.isArray(a && a.leido_por) && a.leido_por.map((x) => String(x).toLowerCase()).includes(correo);
+}
+function fechaAviso(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  const dia = d.toLocaleDateString("es-DO", { day: "numeric", month: "short" });
+  const hora = d.toLocaleTimeString("es-DO", { hour: "numeric", minute: "2-digit" });
+  return dia + " \xB7 " + hora;
+}
+// Lee los avisos y los vuelve a leer cada 2 minutos. Sin tabla o sin red
+// devuelve una lista vacia: nunca frena la app.
+function usePcAvisos() {
+  const [avisos, setAvisos] = React.useState([]);
+  const [cargado, setCargado] = React.useState(false);
+  const correo = correoSesionPC();
+  const leer = React.useCallback(async () => {
+    try {
+      const r = await supaFetch("pc_avisos", "GET", null, "?select=*&order=creado.desc,id.desc&limit=300");
+      if (Array.isArray(r)) setAvisos(r);
+    } catch (e) {}
+    setCargado(true);
+  }, []);
+  React.useEffect(() => {
+    leer();
+    const t = setInterval(() => { if (!document.hidden) leer(); }, 120000);
+    return () => clearInterval(t);
+  }, [leer]);
+  const marcarVistos = React.useCallback(async (ids) => {
+    const lista = (ids || []).map(Number).filter((n) => n > 0);
+    if (!lista.length || !correo) return;
+    // Se pinta como visto al instante; la base lo guarda por debajo.
+    setAvisos((prev) => prev.map((a) => lista.includes(Number(a.id)) && !avisoVistoPor(a, correo)
+      ? { ...a, leido_por: [...(a.leido_por || []), correo] } : a));
+    try { await supaRPC("pc_avisos_marcar_vistos", { p_ids: lista }); }
+    catch (e) { console.warn("[Avisos] no se pudo marcar como visto:", e.message || e); leer(); }
+  }, [correo, leer]);
+  const sinVer = React.useMemo(() => avisos.filter((a) => !avisoVistoPor(a, correo)), [avisos, correo]);
+  return { avisos, sinVer, cargado, correo, marcarVistos, recargar: leer };
+}
+function FilaAviso({ a, visto, onVisto }) {
+  const E = React.createElement;
+  const t = AVISO_TIPOS[a.tipo] || AVISO_TIPOS.sistema;
+  return E("div", {
+    style: { display: "flex", gap: 12, alignItems: "flex-start", background: "#fff",
+             border: "1px solid " + C.borde, borderLeft: "4px solid " + (visto ? C.borde : t.color),
+             borderRadius: 10, padding: "10px 12px", marginBottom: 6, opacity: visto ? 0.7 : 1 }
+  },
+    E("div", { style: { fontSize: 18, lineHeight: 1.2, flexShrink: 0 } }, t.icono),
+    E("div", { style: { flex: 1, minWidth: 0 } },
+      E("div", { style: { fontWeight: visto ? 600 : 700, fontSize: 13.5, color: C.texto } }, a.titulo),
+      a.detalle && E("div", { style: { fontSize: 12.5, color: C.grisd, marginTop: 2 } }, a.detalle),
+      E("div", { style: { fontSize: 11.5, color: C.suave, marginTop: 4 } },
+        E("span", { style: { background: t.fondo, color: t.color, borderRadius: 999, padding: "1px 8px", fontWeight: 600, marginRight: 6 } }, t.nombre),
+        fechaAviso(a.creado), a.autor ? " \xB7 " + a.autor : "")),
+    !visto && onVisto && E("button", {
+      onClick: () => onVisto(a.id), className: "pc-btn-suave", title: "Marcar como visto",
+      style: { flexShrink: 0, fontSize: 12 }
+    }, "\u2713 Visto"));
+}
+// Arriba del Dashboard: lo que la persona que entra no ha visto todavia.
+function PanelAvisosNuevos({ av, setTab }) {
+  const E = React.createElement;
+  const lista = av.sinVer;
+  if (!lista.length) return null;
+  return E("div", {
+    style: { background: "#eef4ff", border: "1px solid #c7d7f5", borderRadius: 12, padding: "14px 16px", marginBottom: 16 }
+  },
+    E("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 } },
+      E("div", { style: { fontWeight: 700, fontSize: 14.5, color: "#1a4fa0" } },
+        "\u{1F4E3} " + lista.length + (lista.length === 1 ? " cambio nuevo en el sistema" : " cambios nuevos en el sistema")),
+      E("div", { style: { display: "flex", gap: 8 } },
+        lista.length > 5 && E("button", { className: "pc-btn-suave", onClick: () => setTab("avisos") }, "Ver los " + lista.length),
+        E("button", { className: "pc-btn-suave", onClick: () => av.marcarVistos(lista.map((a) => a.id)) }, "\u2713 Marcar todos como vistos"))),
+    lista.slice(0, 5).map((a) => E(FilaAviso, { key: a.id, a, visto: false, onVisto: (id) => av.marcarVistos([id]) })));
+}
+// Pestaña "Avisos del sistema": todo el historial, lo visto en gris.
+function TabAvisos({ av }) {
+  const E = React.createElement;
+  const [verTodos, setVerTodos] = React.useState(false);
+  const lista = verTodos ? av.avisos : av.sinVer;
+  // Agrupar por dia para que se lea como un diario de lo que paso.
+  const grupos = [];
+  lista.forEach((a) => {
+    const d = new Date(a.creado);
+    const k = isNaN(d) ? "" : d.toLocaleDateString("es-DO", { weekday: "long", day: "numeric", month: "long" });
+    const g = grupos[grupos.length - 1];
+    if (g && g.k === k) g.items.push(a); else grupos.push({ k, items: [a] });
+  });
+  return E("div", null,
+    E("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 14 } },
+      E("div", { style: { fontSize: 13, color: C.grisd, maxWidth: 620 } },
+        "Aqui sale cada cambio hecho en el sistema fuera de esta pantalla: conteos de inventario, precios, ventas anotadas a pedido de Victor. Marca cada uno como visto cuando lo revises."),
+      E("div", { style: { display: "flex", gap: 8 } },
+        E("button", { className: "pc-btn-suave", onClick: () => setVerTodos(!verTodos) },
+          verTodos ? "Solo los que no he visto (" + av.sinVer.length + ")" : "Ver todos (" + av.avisos.length + ")"),
+        av.sinVer.length > 0 && E("button", { className: "pc-btn-suave", onClick: () => av.marcarVistos(av.sinVer.map((a) => a.id)) }, "\u2713 Marcar todos como vistos"),
+        E("button", { className: "pc-btn-suave", onClick: av.recargar }, "\u21BB"))),
+    !av.cargado ? E("div", { style: { color: C.grisd, fontSize: 13 } }, "Cargando avisos\u2026")
+      : lista.length === 0 ? E("div", { style: { background: "#fff", border: "1px solid " + C.borde, borderRadius: 12, padding: 24, textAlign: "center", color: C.grisd } },
+          verTodos ? "Todavia no hay avisos." : "Estas al dia: no hay avisos sin ver.")
+      : grupos.map((g) => E("div", { key: g.k, style: { marginBottom: 14 } },
+          E("div", { style: { fontSize: 12, fontWeight: 700, color: C.suave, textTransform: "capitalize", margin: "4px 2px 6px" } }, g.k),
+          g.items.map((a) => E(FilaAviso, { key: a.id, a, visto: avisoVistoPor(a, av.correo), onVisto: (id) => av.marcarVistos([id]) })))));
+}
 function AvisoAbonosPorCobrar({ ventas = [], clientes = [], setTab }) {
   const E = React.createElement;
   const [cerrado, setCerrado] = React.useState(false);
@@ -9123,6 +9259,7 @@ function PortalCaja({ session, onLogout, ventas, setVentas, deleteVenta, cliente
 
 function PetColinasApp({ session, onLogout }) {
   const [tab, setTab] = useState("dashboard");
+  const avisosPC = usePcAvisos();   // M44: avisos del sistema para quien entra (Laura)
   useEffect(() => { const ir = () => setTab("caja"); window.addEventListener("pc-ir-a-caja", ir); return () => window.removeEventListener("pc-ir-a-caja", ir); }, []);
   const [showPendModal, setShowPendModal] = useState(false);
   const [dbReady, setDbReady] = useState(false);
@@ -9319,12 +9456,13 @@ function PetColinasApp({ session, onLogout }) {
   // pintaba la tira de pestañas, o sea que se recorrian los 735 clientes y las
   // 1.700 ventas UNA VEZ POR PESTAÑA — veinte veces — en cada repintado.
   const badgesMenu = useMemo(() => ({
+    avisos: avisosPC.sinVer.length,
     notificaciones: (todosClientes || []).filter((c) =>
       esInscripcionWeb(c) && !notifArchivada(c) &&
       !notifAtendida(c, notifLeidas instanceof Set ? notifLeidas : new Set())).length,
     ventas: (ventas || []).filter((v) =>
       (v.formaPago || v.formapago || "") === "Pago pendiente").length
-  }), [todosClientes, ventas, notifLeidas]);
+  }), [todosClientes, ventas, notifLeidas, avisosPC.sinVer.length]);
   const inventarioDeGastos = useMemo(() => {
     const existentes = new Set(inventario.map((p) => String(p.id)));
     const parseProductosGasto = (g) => {
@@ -9399,8 +9537,9 @@ function PetColinasApp({ session, onLogout }) {
   return /* @__PURE__ */ React.createElement("div", { className: "pc-app", style: { fontFamily: FUENTE, background: C.fondo, minHeight: "100vh", "--pc-menu": (menuMini ? MENU_MINI : MENU_ANCHO) + "px" } }, React.createElement(GuardiaCaja, { enCaja: tab === "caja" }), React.createElement(MenuLateral, { tab, setTab, badges: badgesMenu, abierto: menuAbierto, setAbierto: setMenuAbierto, mini: menuMini, setMini: setMenuMini }), /* @__PURE__ */ React.createElement(CabeceraAdmin, {
     tab, setTab, abrirMenu: () => setMenuAbierto(true), onLogout: () => salirConCaja(onLogout),
     pendientesN: ventasPendientesCount, pendientesMonto: ventasPendientesMonto,
-    syncStatus, lastSync, sincronizar: sincronizarAhora, sincronizando: pollingSync
-  }), /* @__PURE__ */ React.createElement("div", { style: { maxWidth: 1200, margin: "0 auto", padding: "28px 24px" } }, tab === "dashboard" && React.createElement(AvisoAntiparasitarios, { seguimientos, clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoAbonosPorCobrar, { ventas, clientes: todosClientes, setTab }), tab === "dashboard" && React.createElement(AvisoLlamadasSofia, { setTab }), tab === "dashboard" && React.createElement(AvisoCitasProximas, { citas, setCitas, clientes: todosClientes }), tab === "dashboard" && React.createElement(AvisoReactivacion, { clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoCambiosFacturas, { session }), tab === "dashboard" && React.createElement(AvisoFechasFuturas, { ventas, setVentas }), tab === "dashboard" && React.createElement(AvisoRespaldo, null), tab === "dashboard" && React.createElement(AvisoClientesNuevos, { clientes: todosClientes, notifLeidas, setTab }), tab === "dashboard" && React.createElement(AvisoCandidatosNuevos, { setTab }), tab === "dashboard" && (ventasLoaded ? /* @__PURE__ */ React.createElement(Dashboard, { totalVentas, totalEgresos, utilidad, totalNomina, totalGastos, ventasMes, comisionesGrm, comisionesVet, comisionesValen, comGrmSistema, comVetSistema, comAyleinSistema, comValenSistema, COM_GRM_EXCEL_MARZO, COM_VET_EXCEL_MARZO, seguimientos, clientes, ventas, inventario: todoInventario, setVentas, setTab, citas, gastos, pagosNom }) : /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: "70px 24px", color: "#5a6472" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "⏳"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 15, fontWeight: 700, marginBottom: 6 } }, "Sincronizando con Supabase…"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12 } }, "Los n\xFAmeros ser\xE1n los mismos que en el Google Sheets"))),
+    syncStatus, lastSync, sincronizar: sincronizarAhora, sincronizando: pollingSync,
+    avisosN: avisosPC.sinVer.length
+  }), /* @__PURE__ */ React.createElement("div", { style: { maxWidth: 1200, margin: "0 auto", padding: "28px 24px" } }, tab === "dashboard" && React.createElement(PanelAvisosNuevos, { av: avisosPC, setTab }), tab === "avisos" && React.createElement(TabAvisos, { av: avisosPC }), tab === "dashboard" && React.createElement(AvisoAntiparasitarios, { seguimientos, clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoAbonosPorCobrar, { ventas, clientes: todosClientes, setTab }), tab === "dashboard" && React.createElement(AvisoLlamadasSofia, { setTab }), tab === "dashboard" && React.createElement(AvisoCitasProximas, { citas, setCitas, clientes: todosClientes }), tab === "dashboard" && React.createElement(AvisoReactivacion, { clientes: todosClientes, ventas, setTab }), tab === "dashboard" && React.createElement(AvisoCambiosFacturas, { session }), tab === "dashboard" && React.createElement(AvisoFechasFuturas, { ventas, setVentas }), tab === "dashboard" && React.createElement(AvisoRespaldo, null), tab === "dashboard" && React.createElement(AvisoClientesNuevos, { clientes: todosClientes, notifLeidas, setTab }), tab === "dashboard" && React.createElement(AvisoCandidatosNuevos, { setTab }), tab === "dashboard" && (ventasLoaded ? /* @__PURE__ */ React.createElement(Dashboard, { totalVentas, totalEgresos, utilidad, totalNomina, totalGastos, ventasMes, comisionesGrm, comisionesVet, comisionesValen, comGrmSistema, comVetSistema, comAyleinSistema, comValenSistema, COM_GRM_EXCEL_MARZO, COM_VET_EXCEL_MARZO, seguimientos, clientes, ventas, inventario: todoInventario, setVentas, setTab, citas, gastos, pagosNom }) : /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: "70px 24px", color: "#5a6472" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "⏳"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 15, fontWeight: 700, marginBottom: 6 } }, "Sincronizando con Supabase…"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12 } }, "Los n\xFAmeros ser\xE1n los mismos que en el Google Sheets"))),
         tab === "agenda" && /* @__PURE__ */ React.createElement(Agenda, { citas, setCitas, deleteCita: deleteCitaRow, clientes: todosClientes, ventas, setVentas, tarifasGrooming, tarifasVet, setTab, refetchCitasAgenda: refetchCitas }), /* @__PURE__ */ React.createElement("div", { key: "t-ventas", style: { display: tab === "ventas" ? "" : "none" } }, /* @__PURE__ */ React.createElement(Ventas, { ventas, setVentas, deleteVenta, inventario, setInventario, clientes: todosClientes, setClientes, citas, setCitas, paquetes, setPaquetes, setTab, setCrmClienteInicial, clienteVentaInicial: crmClienteInicial, clearClienteVentaInicial: clearCrmClienteInicial, tarifasGrooming, tarifasVet, setSeguimientos })), /* @__PURE__ */ React.createElement("div", { key: "t-clientes", style: { display: tab === "clientes" ? "" : "none" } }, /* @__PURE__ */ React.createElement(CRM, { clientes: todosClientes, setClientes, deleteCliente, onVirtualFusion: () => setVirtualFusionVer(v => v+1), ventas, setVentas, clienteInicial: crmClienteInicial, onClearClienteInicial: clearCrmClienteInicial, setTab, setCrmClienteInicial, historias, setHistorias: setHistoriasRaw, deleteHistoria, citas, setCitas })), tab === "seguimientos" && /* @__PURE__ */ React.createElement(Seguimientos, { seguimientos, setSeguimientos, clientes, ventas, pushHistorial, snapSeguimientos: seguimientos }), tab === "inventario" && /* @__PURE__ */ React.createElement(Inventario, { inventario: todoInventario, setInventario, ventas, deleteInv, refetchInventario }), tab === "nomina" && React.createElement(NominaSegura, { ventas, gastos, setGastos, pagosNom, ventasMes, mesActual, inventario: todoInventario }), tab === "precios" && React.createElement(PreciosSegura, null), tab === "gastos" && /* @__PURE__ */ React.createElement(Gastos, { gastos, setGastos }), tab === "facturas" && /* @__PURE__ */ React.createElement(Facturas, { ventas, setVentas, deleteVenta, clientes: todosClientes, citas, setCitas, historias, tarifasGrooming, tarifasVet, inventario: todoInventario }), tab === "importar" && React.createElement(ExportarExcel, { ventas, gastos, clientes: todosClientes, pagosNom, empleados, inventario: todoInventario, citas, seguimientos, tarifasGrooming, tarifasVet }), tab === "reportes" && /* @__PURE__ */ React.createElement(Reportes, { ventas, gastos, pagosNom, empleados }),
     tab === "servicios" && React.createElement(TabServicios, { tarifasGrooming, setTarifasGrooming, tarifasVet, setTarifasVet }),
     tab === "llamadas" && React.createElement(Llamadas, null),
