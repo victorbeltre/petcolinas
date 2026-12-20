@@ -4527,8 +4527,14 @@ function textoCortesiaCasa(cliente) {
 }
 
 const BANO_RE = /ba[ñn]o/i;
-// Cuenta los baños de UNA venta, respetando cantidades ("2x Baño pequeño" = 2).
-function banosDeVenta(v) {
+// Un baño que se regala por el programa ("🎁 Baño gratis (programa de lealtad)",
+// "Baño GRATIS") NO suma al contador: es el canje. Antes contaba como un baño
+// más, así que al canjear el gratis el cliente seguía saliendo con 10+ baños y
+// "baño gratis disponible" para siempre.
+const BANO_GRATIS_RE = /gratis|lealtad/i;
+// Cuenta los baños de UNA venta, respetando cantidades ("2x Baño pequeño" = 2):
+// { banos: pagados, canjes: gratis del programa }.
+function banosYCanjesDeVenta(v) {
   const cantEn = (txt, porDefecto) => {
     const m = String(txt).match(/(\d+)\s*x/i);
     return m ? (parseInt(m[1], 10) || porDefecto) : porDefecto;
@@ -4542,30 +4548,60 @@ function banosDeVenta(v) {
     const total = Number(v.total) || 0;
     const cuadra = total <= 0 || Math.abs(sumaItems - total) <= Math.max(2, total * 0.02);
     if (cuadra) {
-      return items.reduce((n, it) => {
+      return items.reduce((r, it) => {
         const nombre = String(it.nombre || it.descripcion || "");
-        if (!BANO_RE.test(nombre)) return n;
+        if (!BANO_RE.test(nombre)) return r;
         const qty = Number(it.qty ?? it.cantidad) || 1;
-        return n + cantEn(nombre, qty);
-      }, 0);
+        if (BANO_GRATIS_RE.test(nombre)) r.canjes += cantEn(nombre, qty);
+        else r.banos += cantEn(nombre, qty);
+        return r;
+      }, { banos: 0, canjes: 0 });
     }
     console.warn("[Lealtad] desglose descuadrado en la venta " + v.id + " (items " + sumaItems + " vs total " + total + "): se usa la descripción");
   }
   // Sin desglose: la descripción viene como "2x Baño pequeño + Corte completo".
   return String(v.servicio || v.descripcion || "").split("+")
-    .reduce((n, parte) => BANO_RE.test(parte) ? n + cantEn(parte, 1) : n, 0);
+    .reduce((r, parte) => {
+      if (!BANO_RE.test(parte)) return r;
+      if (BANO_GRATIS_RE.test(parte)) r.canjes += cantEn(parte, 1); else r.banos += cantEn(parte, 1);
+      return r;
+    }, { banos: 0, canjes: 0 });
 }
-// Total de baños de una mascota: los de las ventas + los del histórico 2025 del CRM.
+// Solo los baños pagados de una venta (los gratis del programa no cuentan).
+function banosDeVenta(v) { return banosYCanjesDeVenta(v).banos; }
+// Baños acumulados para el gratis, recorriendo las ventas de UNA mascota en
+// orden: suma los pagados y cada baño gratis canjeado reinicia la cuenta.
+// `base` = histórico 2025 del CRM (anterior a todas las ventas).
+function acumularLealtad(ventasMascota, base) {
+  const orden = [...(ventasMascota || [])].sort((a, b) =>
+    String(a.fecha || "").localeCompare(String(b.fecha || "")) || (Number(a.id) || 0) - (Number(b.id) || 0));
+  return orden.reduce((n, v) => {
+    const r = banosYCanjesDeVenta(v);
+    return r.canjes > 0 ? r.banos : n + r.banos;
+  }, Number(base) || 0);
+}
+// Baños de una mascota que cuentan para el gratis: los de las ventas (desde el
+// último gratis canjeado) + los del histórico 2025 del CRM.
 function contarBanos(mascota, ventas, clientes) {
   const key = String(mascota || "").toLowerCase().trim();
   if (!key) return 0;
   // Las mascotas de los dueños no entran al programa: su baño ya es gratis.
   if (esMascotaCasa(mascota)) return 0;
-  const deVentas = (ventas || [])
-    .filter((v) => String(v.cliente || "").toLowerCase().trim() === key)
-    .reduce((n, v) => n + banosDeVenta(v), 0);
+  const deVentas = (ventas || []).filter((v) => String(v.cliente || "").toLowerCase().trim() === key);
   const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === key);
-  return deVentas + (cli ? parseInt(cli.banos2025) || 0 : 0);
+  return acumularLealtad(deVentas, cli ? parseInt(cli.banos2025) || 0 : 0);
+}
+// Dónde va el cliente en el programa: cada 10 baños, el siguiente es gratis.
+function cicloLealtad(n) {
+  const t = Math.max(0, Number(n) || 0);
+  const gratis = t >= 10;
+  return { lleva: Math.min(t, 10), faltan: gratis ? 0 : 10 - t, gratis };
+}
+// La frase que lee el cliente en la factura (WhatsApp, PDF y recibo impreso).
+function textoLealtad(n) {
+  const c = cicloLealtad(n);
+  if (c.gratis) return "Complet\xF3 10 ba\xF1os: \xA1su pr\xF3ximo ba\xF1o es GRATIS!";
+  return "Lleva " + c.lleva + " de 10 ba\xF1os. Le " + (c.faltan === 1 ? "falta 1 ba\xF1o" : "faltan " + c.faltan + " ba\xF1os") + " para su ba\xF1o gratis.";
 }
 
 // ─── ALERTA MÉDICA ──────────────────────────────────────────────────────────
@@ -5415,9 +5451,9 @@ function generarFacturaPDFDoc(f) {
   if(grm>=0 && f.groomingCount!=null){y+=16;doc.setFillColor(255,251,234);doc.rect(M,y-4,W-2*M,16,"F");
     doc.setDrawColor(240,192,48);doc.rect(M,y-4,W-2*M,16,"S");
     doc.setTextColor(184,134,11);doc.setFont("helvetica","bold");doc.setFontSize(9);
-    doc.text("Programa de Lealtad: "+grm+" de 10 ba\xF1os acumulados", M+4, y+2);
+    doc.text("Programa de Lealtad: "+cicloLealtad(grm).lleva+" de 10 ba\xF1os", M+4, y+2);
     doc.setFont("helvetica","normal");doc.setFontSize(8);doc.setTextColor(...gr);
-    doc.text(grm>=10?"\xA1BA\xD1O GRATIS DISPONIBLE en su pr\xF3xima visita!":"Faltan "+(10-grm)+" ba\xF1o(s) para el ba\xF1o gratis", M+4, y+9);}
+    doc.text(textoLealtad(grm), M+4, y+9);}
   // Chequeo de 5 puntos: el regalo que abre la consulta. Si hay hallazgos, van
   // impresos para que el dueno los lea en su casa y llame.
   if(f.chequeo && f.chequeo.detalle && f.chequeo.detalle.length){
@@ -5544,10 +5580,16 @@ function enviarPDFWhatsApp(f, clientes) {
   }
   // El NCF va en el texto del chat, no solo dentro del PDF adjunto: al cliente
   // que lo necesita para su contabilidad le sirve poder copiarlo del mensaje.
+  // Programa de lealtad (solo facturas con baño). Va en el texto del chat, no
+  // solo en el PDF adjunto: el PDF se descarga aparte y muchas veces no se
+  // adjunta, y entonces el cliente no se enteraba de cuántos baños lleva.
+  const lineaLealtad = f.groomingCount != null
+    ? "\n\n\u{1F43E} *Programa de lealtad:* " + textoLealtad(f.groomingCount)
+    : "";
   const lineaNCF = f.ncf ? "\nNCF: " + f.ncf + " (" + (NCF_NOMBRE[f.ncfTipo] || "Comprobante fiscal") + ")" : "";
   const msgText = saludo + "le anexamos su factura de PetColinas 🐾\n\n*Factura #" + f.numero + "* \xB7 " + f.fecha + lineaNCF +
     (f.mascota ? "\n🐾 " + f.mascota : "") +
-    "\n*Total: RD$ " + (f.total || 0).toLocaleString("es-DO") + "*" + lineasPago +
+    "\n*Total: RD$ " + (f.total || 0).toLocaleString("es-DO") + "*" + lineasPago + lineaLealtad +
     "\n\n\xA1Gracias por la visita!" + lineasProxima;
   const waUrl = tel
     ? "https://wa.me/" + tel + "?text=" + encodeURIComponent(msgText)
@@ -6042,7 +6084,8 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   // el cliente compró un producto, no bañó a la mascota.
   function facturaTieneBano(f) {
     if (esMascotaCasa(f && f.mascota)) return false;   // mascota de la casa: sin lealtad
-    return banosDeVenta({ items: (f && f.items) || [] }) > 0;
+    const r = banosYCanjesDeVenta({ items: (f && f.items) || [] });
+    return r.banos + r.canjes > 0;
   }
   // Baños que aporta la factura que se está creando/editando ahora mismo.
   function banosDelFormulario() {
@@ -6269,8 +6312,10 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     const numeroFinalFactura = editandoId ? (editandoNum || nextNumero()) : (numeroBase || nextNumero());
     // Esta visita suma 1 solo si tiene grooming Y no hay otra factura de grooming para esa fecha
     const banosAqui = banosDelFormulario();
-    // Los baños ya registrados como venta + los que trae esta factura.
-    const gCount = calcGroomingLealtad(form.mascota) + banosAqui;
+    // Los baños ya registrados como venta + los que trae esta factura. Si esta
+    // factura canjea el baño gratis, la cuenta vuelve a empezar desde aquí.
+    const canjeAqui = banosYCanjesDeVenta({ items: form.items.map((it) => ({ nombre: it.descripcion, cantidad: it.cantidad })) }).canjes > 0;
+    const gCount = canjeAqui ? banosAqui : calcGroomingLealtad(form.mascota) + banosAqui;
     const nueva = {
       id: idNueva,
       numero: numeroFinalFactura,
@@ -6897,19 +6942,23 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     const casa = {};                                    // cache de esMascotaCasa
     const esCasa = (k) => (k in casa ? casa[k] : (casa[k] = !!esMascotaCasa(k)));
     const yaConto2025 = {};                             // solo el primer cliente con ese nombre
+    const base2025 = {};
+    const porMascota = {};
     ventas.forEach((v) => {
       const k = String(v.cliente || "").toLowerCase().trim();
       if (!k) return;
-      if (mapa[k] === undefined) mapa[k] = 0;
-      if (!esCasa(k)) mapa[k] += banosDeVenta(v);
+      (porMascota[k] || (porMascota[k] = [])).push(v);
     });
     clientes.forEach((c) => {
       const k = String(c.nombreMascota || "").toLowerCase().trim();
       if (!k) return;
-      if (mapa[k] === undefined) mapa[k] = 0;
       if (yaConto2025[k]) return;
       yaConto2025[k] = true;
-      if (!esCasa(k)) mapa[k] += parseInt(c.banos2025) || 0;
+      base2025[k] = parseInt(c.banos2025) || 0;
+    });
+    // Mismo contador que contarBanos: un baño gratis canjeado reinicia la cuenta.
+    new Set([...Object.keys(porMascota), ...Object.keys(base2025)]).forEach((k) => {
+      mapa[k] = esCasa(k) ? 0 : acumularLealtad(porMascota[k] || [], base2025[k] || 0);
     });
     return mapa;
   }, [ventas, clientes]);
@@ -13174,7 +13223,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       onMouseLeave: (e) => e.currentTarget.style.opacity = "1"
     },
     clienteEnCRM ? "\u{1F464} Ver en CRM" : "\u2795 Crear en CRM"
-  )), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: cliente, clientes }), groomingLealtad >= 10 && groomingLealtad % 10 === 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#d1fae5", border: "2px solid #059669", borderRadius: 10, padding: "10px 14px", marginTop: 8, display: "flex", gap: 10, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\uD83C\uDF89"), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, color: "#065f46", fontSize: 13 } }, "\u00A1BA\xD1O GRATIS DISPONIBLE!"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#047857" } }, groomingLealtad + " ba\xF1os acumulados \u2014 \u00A1Este ba\xF1o va gratis!"))), groomingLealtad > 0 && groomingLealtad % 10 !== 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#fffbea", border: "1.5px solid #f0c030", borderRadius: 8, padding: "6px 12px", marginTop: 6, fontSize: 12, fontWeight: 700, color: "#b8860b", display: "flex", alignItems: "center", gap: 6 } }, "\uD83D\uDC3E Lealtad: " + (groomingLealtad % 10) + "/10 ba\xF1os \u2014 faltan " + (10 - groomingLealtad % 10) + " para el gratis"), sugMuestra && React.createElement(BannerMuestra, { sug: sugMuestra, items, onAgregar: (p) => {
+  )), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: cliente, clientes }), groomingLealtad >= 10 && /* @__PURE__ */ React.createElement("div", { style: { background: "#d1fae5", border: "2px solid #059669", borderRadius: 10, padding: "10px 14px", marginTop: 8, display: "flex", gap: 10, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\uD83C\uDF89"), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, color: "#065f46", fontSize: 13 } }, "\u00A1BA\xD1O GRATIS DISPONIBLE!"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#047857" } }, "Complet\xF3 10 ba\xF1os \u2014 \u00A1Este ba\xF1o va gratis! (agr\xE9galo como \u00ABBa\xF1o gratis\u00BB)"))), groomingLealtad > 0 && groomingLealtad < 10 && /* @__PURE__ */ React.createElement("div", { style: { background: "#fffbea", border: "1.5px solid #f0c030", borderRadius: 8, padding: "6px 12px", marginTop: 6, fontSize: 12, fontWeight: 700, color: "#b8860b", display: "flex", alignItems: "center", gap: 6 } }, "\uD83D\uDC3E Lealtad: " + groomingLealtad + "/10 ba\xF1os \u2014 faltan " + (10 - groomingLealtad) + " para el gratis"), sugMuestra && React.createElement(BannerMuestra, { sug: sugMuestra, items, onAgregar: (p) => {
     if (items.some((i) => String(i.prodId) === String(p.id))) return avisar("Esa muestra ya est\xE1 en la venta.");
     setItems([...items, { id: Date.now(), tipo: "farmacia", area: "farmacia", nombre: p.nombre + " (muestra de regalo)", precio: 0, descPct: 0, descuento: 0, subtotal: 0, comision: 0, qty: 1, prodId: p.id, desdeInv: true }]);
   } })), items.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 12, padding: "14px 16px", marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, marginBottom: 10, color: C.negro } }, "\u{1F6D2} Servicios / productos en esta venta"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, items.map((item) => /* @__PURE__ */ React.createElement("div", { key: item.id, style: {
@@ -20492,6 +20541,12 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
     const lineas = items.length > 0
       ? items.map(it => `<tr><td>${(it.qty>1?it.qty+"x ":"")+it.nombre}</td><td style="text-align:right">RD$ ${Math.round(it.precioUnit).toLocaleString("es-DO")}</td><td style="text-align:center">${it.qty}</td>${it.descPct>0?`<td style="text-align:center">${it.descPct}%</td>`:"<td>—</td>"}<td style="text-align:right;font-weight:700">RD$ ${Math.round(it.subtotal).toLocaleString("es-DO")}</td></tr>`).join("")
       : `<tr><td colspan="5">${facturaData.servicio||""}</td></tr>`;
+    // Programa de lealtad: si el recibo lleva un baño, el cliente ve cuántos
+    // lleva y cuántos le faltan para el gratis (el recibo del portal no lo traía).
+    const lfRecibo = banosYCanjesDeVenta(facturaData);
+    const lealtadLine = (!esMascotaCasa(mascotaPDF) && lfRecibo.banos + lfRecibo.canjes > 0)
+      ? `<hr><div style="background:#fffbea;border:1.5px solid #f0c030;border-radius:8px;padding:8px 10px;font-size:12px;color:#7a5b00"><b>🐾 Programa de lealtad</b><br>${textoLealtad(contarBanos(mascotaPDF, ventas, clientes))}</div>`
+      : "";
     const descLine = (facturaData.descuento||0) > 0 ? `<tr><td colspan="4" style="text-align:right;color:#c0392b">Descuento</td><td style="text-align:right;color:#c0392b">- RD$ ${Math.round(facturaData.descuento).toLocaleString("es-DO")}</td></tr>` : "";
     const w = window.open("","_blank","width=420,height=620");
     w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${tituloFacturaPDF(facturaData.numero || facturaData.id, mascotaPDF, duenioPDF)}</title>
@@ -20511,7 +20566,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
     <table><thead><tr><th>Servicio</th><th style="text-align:right">Precio</th><th style="text-align:center">Cant</th><th style="text-align:center">Desc</th><th style="text-align:right">Subtotal</th></tr></thead>
     <tbody>${lineas}${descLine}
     <tr class="total-row"><td colspan="4" style="text-align:right">TOTAL</td><td style="text-align:right">RD$ ${Math.round(facturaData.total).toLocaleString("es-DO")}</td></tr>
-    </tbody></table>
+    </tbody></table>${lealtadLine}
     <hr><div class="footer">¡Gracias por confiar en PetColinas!<br>Su mascota es nuestra familia 🐾</div>
     <br><button onclick="window.print()" style="width:100%;padding:10px;background:#1a6b3a;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:700;cursor:pointer">🖨️ Imprimir</button>
     </body></html>`);
