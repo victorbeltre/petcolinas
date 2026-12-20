@@ -8567,9 +8567,8 @@ function WAPreviewModal() {
   }, []);
   if (!modal) return null;
   const enviar = () => {
-    const tel = (modal.tel || "").replace(/\D/g, "");
-    const telFinal = tel.length >= 11 ? tel : (tel ? "1" + tel : "");
-    if (!telFinal) { avisar("Sin teléfono registrado."); return; }
+    const telFinal = telWA(modal.tel);
+    if (!telFinal) { avisar(String(modal.tel || "").replace(/\D/g, "") ? "El teléfono de este cliente tiene dígitos de más (" + modal.tel + "). Corrígelo en su ficha del CRM." : "Sin teléfono registrado.", "aviso"); return; }
     window.open("https://wa.me/" + telFinal + "?text=" + encodeURIComponent(texto), "_blank");
     if (typeof modal.alEnviar === "function") { try { modal.alEnviar(texto); } catch (e) { console.warn("[WA alEnviar]", e); } }
     setModal(null);
@@ -8594,6 +8593,45 @@ function WAPreviewModal() {
 // `alEnviar` (opcional) se llama solo cuando se pulsa Enviar y se abre el chat:
 // la campaña de reseñas marca al cliente como contactado en ese momento, no al
 // abrir la vista previa (que se puede cancelar).
+// Numero listo para wa.me (20 dic 2026). Al importar clientes desde Excel muchos
+// telefonos quedaron como "8293403146.0": al quitar el punto salian 11 digitos y
+// el codigo creia que ya traian codigo de pais, asi que WhatsApp abria "+82..."
+// (Corea). Aqui se quita el ".0", se toma el primer numero si hay dos en el campo
+// ("809-638-5446/809-370-1850", "8298610291 y 8495170292") y si un numero de RD
+// trae un digito de mas se devuelve "" para avisar en vez de escribirle a otro.
+function telWA(raw) {
+  let s = String(raw || "").trim();
+  s = s.split(/\s*(?:\/|,|;|\sy\s|\so\s)\s*/i)[0].trim().replace(/\.0+$/, "");
+  const d = s.replace(/\D/g, "");
+  const rd = /^(809|829|849)/;
+  if (!d) return "";
+  if (d.length === 10) return "1" + d;
+  if (d.length === 11 && d[0] === "1") return d;
+  // ".0" ya convertido en digito por quien llamo: "82934031460"
+  if (d.length === 11 && rd.test(d) && d.endsWith("0")) return "1" + d.slice(0, 10);
+  if (d.length === 11 && rd.test(d)) return "";       // digito de mas: no adivinar
+  if (d.length > 11 && rd.test(d)) return "1" + d.slice(0, 10); // dos numeros pegados
+  if (d.length > 11 && /^1(809|829|849)/.test(d)) return d.slice(0, 11);
+  return d.length >= 11 ? d : "";                      // extranjero con codigo de pais
+}
+// Toda apertura de wa.me pasa por telWA, aunque la pantalla haya armado el numero
+// por su cuenta (hay mas de 15 sitios que lo hacen).
+(function () {
+  const abrir = window.open.bind(window);
+  window.open = function (url, ...resto) {
+    try {
+      if (typeof url === "string" && /^https:\/\/wa\.me\/\d/.test(url)) {
+        const u = new URL(url);
+        const crudo = u.pathname.slice(1);
+        const t = telWA(crudo);
+        if (!t) { avisar("El teléfono " + crudo + " tiene dígitos de más. Corrígelo en la ficha del cliente.", "aviso"); return null; }
+        u.pathname = "/" + t;
+        url = u.toString();
+      }
+    } catch (e) {}
+    return abrir(url, ...resto);
+  };
+})();
 function abrirWA(tel, msg, alEnviar) { window.dispatchEvent(new CustomEvent("pc-wa", { detail: { tel, msg, alEnviar } })); }
 // Sincroniza la Agenda con Google Calendar en ambos sentidos. Se dispara sin
 // esperar respuesta al guardar/cancelar/borrar una cita; se agrupan las llamadas
