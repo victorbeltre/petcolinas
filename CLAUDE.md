@@ -431,6 +431,15 @@ reservan su numero en la base al crearse. Si cambia fecha/mascota (cambia el id)
 mueve con `pc_mover_numero_factura`. Sin respuesta de la base cae al contador local de antes.
 Numeros viejos repetidos (antes del 2018) se dejan como estan; los nuevos son unicos (indice).
 
+## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
+Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las
+ventas GUARDADAS: al agregarle un desenrede (690) a un baño (800) en el formulario, la devuelta se
+calculaba con 800 (Lucky Gonzalez, 22 dic; casi se le devuelve dinero de mas). Ahora recibe
+`lineasForm` (las lineas de ahora) y `cobroFacturaEditada` suma la diferencia contra las lineas que
+tenia la factura al abrirla: total, "falta por pagar" y la calculadora usan el monto nuevo. Mientras
+haya cambios sin guardar NO deja registrar el pago (el servicio nuevo aun no es una venta y quedaria
+fuera del cobro): "primero guarda la factura". render-check tiene el caso 800 + 690 = 1,490.
+
 ## AVISOS DEL SISTEMA (M45, 20 dic 2026)
 Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que cuando ella entre ya
 vea esas notificaciones de todo lo que ha pasado". Laura entra con la cuenta de ADMIN.

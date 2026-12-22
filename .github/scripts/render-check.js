@@ -83,6 +83,19 @@ const avisoPrueba = { id: 1, creado: "2026-12-20T18:00:00Z", tipo: "inventario",
   detalle: "Conteo fisico", autor: "Claude", leido_por: [] };
 const avPrueba = { avisos: [avisoPrueba], sinVer: [avisoPrueba], cargado: true, correo: "admin@petcolinas.com",
   marcarVistos() {}, recargar() {} };
+// Factura de Lucky (22 dic 2026): baño 800 pendiente + desenrede 690 agregado en el
+// formulario. El panel de cobro debe pedir 1,490 y no dejar registrar sin guardar.
+(() => {
+  const vLucky = [{ id: 5, fecha: "2026-12-22", cliente: "Lucky", total: 800, formapago: "Pago pendiente", formaPago: "Pago pendiente",
+    items: [{ nombre: "Ba\u00F1o peque\u00F1o", precio: 800, subtotal: 800, descPct: 0 }], abonos: [] }];
+  const antes = [{ descripcion: "Ba\u00F1o peque\u00F1o", cantidad: 1, precio: 800, descuento: 0 }];
+  const props = { factura: { id: "venta_2026-12-22_lucky", ventaIds: ["5"], items: antes }, ventas: vLucky, setVentas() {},
+    lineasForm: antes.concat([{ descripcion: "Desenrede", cantidad: 1, precio: 690, descuento: 0 }]) };
+  render("Cobro de factura editada", sandbox.PagoDeFactura, props, null, "primero guarda la factura");
+  hookIdx = 0; hooks = [];
+  const txt = JSON.stringify(sandbox.PagoDeFactura(props), (k, v) => (typeof v === "function" ? undefined : v));
+  if (!/"aCobrar":1490/.test(txt)) errores.push("Cobro de factura editada: la devuelta no se calcula con 1,490");
+})();
 render("Avisos (panel del Dashboard)", sandbox.PanelAvisosNuevos, { av: avPrueba, setTab() {} }, null, "cambio nuevo en el sistema");
 render("Avisos (pestaña)", sandbox.TabAvisos, { av: avPrueba }, null, "FilaAviso");
 render("Avisos (fila)", sandbox.FilaAviso, { a: avisoPrueba, visto: false, onVisto() {} }, null, "Anicedan: stock de 2 a 1");
@@ -479,6 +492,25 @@ render("Recetario", sandbox.Recetario, { clientes, historias: [], medicoPorDefec
   if (b("med-00003") !== "1") fallo("por codigo");
   if (b("alimento") !== "4") fallo("por categoria");
   if (b("") !== "3,1,4") fallo("sin texto: todo lo que tiene stock, en orden alfabetico: " + b(""));
+})();
+// Cobro al EDITAR una factura (22 dic 2026): a un baño de 800 se le agrega un
+// desenrede de 690 en la factura; la devuelta tiene que calcularse con 1,490.
+(() => {
+  const fallo = (m) => errores.push("cobro de factura editada: " + m);
+  const f = enVM("cobroFacturaEditada");
+  const antes = [{ descripcion: "Ba\u00F1o peque\u00F1o", cantidad: 1, precio: 800, descuento: 0 }];
+  const ahora = antes.concat([{ descripcion: "Desenrede", cantidad: 1, precio: 690, descuento: 0 }]);
+  let r = f({ totalGuardado: 800, saldoGuardado: 800, lineasAntes: antes, lineasAhora: ahora });
+  if (!r.editada || r.total !== 1490 || r.saldo !== 1490) fallo("baño + desenrede pendiente debe cobrar 1,490: " + JSON.stringify(r));
+  r = f({ totalGuardado: 800, saldoGuardado: 0, lineasAntes: antes, lineasAhora: ahora });
+  if (r.saldo !== 690) fallo("si el baño ya estaba pagado, falta solo el desenrede: " + JSON.stringify(r));
+  r = f({ totalGuardado: 800, saldoGuardado: 800, lineasAntes: antes,
+    lineasAhora: antes.map((it) => ({ ...it, cantidad: "1", precio: "800" })).concat([{ descripcion: "", cantidad: 1, precio: 0, descuento: 0 }]) });
+  if (r.editada || r.saldo !== 800) fallo("sin cambios reales (texto vs numero, linea vacia) no cambia nada: " + JSON.stringify(r));
+  r = f({ totalGuardado: 1490, saldoGuardado: 1490, lineasAntes: ahora, lineasAhora: antes });
+  if (!r.editada || r.saldo !== 800) fallo("quitar el desenrede baja a 800: " + JSON.stringify(r));
+  r = f({ totalGuardado: 800, saldoGuardado: 800, lineasAntes: antes, lineasAhora: null });
+  if (r.editada || r.saldo !== 800) fallo("sin formulario se usa lo guardado: " + JSON.stringify(r));
 })();
 // Cotizaciones (M25): totales al estilo Alegra, retenciones y estado vencida.
 (() => {
