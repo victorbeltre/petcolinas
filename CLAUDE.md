@@ -440,6 +440,25 @@ tenia la factura al abrirla: total, "falta por pagar" y la calculadora usan el m
 haya cambios sin guardar NO deja registrar el pago (el servicio nuevo aun no es una venta y quedaria
 fuera del cobro): "primero guarda la factura". render-check tiene el caso 800 + 690 = 1,490.
 
+## COBRO DOBLE EN CAJA (22 dic 2026)
+Caja (`pc_caja_libro`) cuenta una venta SIN abonos por su total y una CON abonos por cada abono
+en SU fecha. Dos fallos descuadraron la caja del 22 dic:
+1) Al guardar una factura de Ventas, `volcarFacturaEnVentas` parte la factura en una venta por
+   servicio. El pago (abonos) se quedaba entero en la primera y las ventas nuevas salian pagadas
+   sin abonos: el servicio agregado contaba dos veces (Coco desenrede 690, Ruthy refuerzo 6,000).
+   Ahora `repartirAbonosEnVentas` reparte los abonos entre las ventas segun su total (respeta
+   fecha y forma; si sobra, queda en la ultima venta con total).
+2) Al cobrar una factura de OTRO dia en `PagoDeFactura`, el abono iba con fecha de hoy. Ahora se
+   pregunta "¿Cuando pago?" (hoy / dia de la factura / otra fecha) y `repartirCobro` recibe
+   `fechaPago`. Sin elegir no deja guardar.
+ALERTA (pedido de Victor): `cobrosDeMasPorVisita` (mismo cliente y dia: lo que Caja cuenta vs lo
+facturado) sale en rojo en Caja -> Dia (ventas de los ultimos 60 dias, "Ya lo revise" lo oculta en
+ese equipo) y deja un aviso `entidad=doble_cobro` en pc_avisos (uno por caso; solo admin escribe).
+Tambien sale al guardar una factura si la visita queda con dinero de mas. `cobrosDeOtroDia` lista
+en ambar los pagos de facturas de otros dias que entran en la caja del dia mirado.
+Al publicarlo, la alerta mostro 4 casos viejos (Rocco/Sky 3 nov, Lummy 20 nov, Cielo 4 dic, Wimmy
+19 dic) que NO se tocaron: los revisa Victor.
+
 ## AVISOS DEL SISTEMA (M45, 20 dic 2026)
 Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que cuando ella entre ya
 vea esas notificaciones de todo lo que ha pasado". Laura entra con la cuenta de ADMIN.

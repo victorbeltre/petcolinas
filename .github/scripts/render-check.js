@@ -512,6 +512,42 @@ render("Recetario", sandbox.Recetario, { clientes, historias: [], medicoPorDefec
   r = f({ totalGuardado: 800, saldoGuardado: 800, lineasAntes: antes, lineasAhora: null });
   if (r.editada || r.saldo !== 800) fallo("sin formulario se usa lo guardado: " + JSON.stringify(r));
 })();
+// Cobro doble (22 dic 2026): al partir una factura en una venta por servicio,
+// el pago se reparte entre ellas; y la alerta de Caja detecta lo que sobra.
+(() => {
+  const fallo = (m) => errores.push("cobro doble: " + m);
+  const rep = enVM("repartirAbonosEnVentas");
+  const ab = [{ fecha: "2026-12-22", forma: "Tarjeta de cr\u00E9dito", monto: 1490 }];
+  let r = rep(ab, [800, 690]);
+  if (r[0].length !== 1 || r[0][0].monto !== 800 || r[1][0].monto !== 690 || r[1][0].fecha !== "2026-12-22") fallo("Coco: 1,490 se reparte 800 + 690: " + JSON.stringify(r));
+  r = rep([{ fecha: "2026-12-22", forma: "Efectivo", monto: 6000 }], [0, 6000]);
+  if (r[0].length !== 0 || r[1][0].monto !== 6000) fallo("Ruthy: el ba\u00F1o gratis no se queda con el pago del refuerzo: " + JSON.stringify(r));
+  r = rep([{ fecha: "2026-12-01", monto: 500 }, { fecha: "2026-12-05", monto: 500 }], [800, 200]);
+  if (r[0].length !== 2 || r[0][1].monto !== 300 || r[1][0].monto !== 200 || r[1][0].fecha !== "2026-12-05") fallo("dos abonos se parten respetando fecha: " + JSON.stringify(r));
+  r = rep([{ fecha: "2026-12-01", monto: 1000 }], [500, 0]);
+  if (r[0].reduce((n, a) => n + a.monto, 0) !== 1000) fallo("si sobra, se queda en la ultima venta con total: " + JSON.stringify(r));
+  r = rep([{ fecha: "2026-12-01", monto: 300 }], [800, 690]);
+  if (r[0][0].monto !== 300 || r[1].length !== 0) fallo("abono parcial cubre la primera: " + JSON.stringify(r));
+
+  const det = enVM("cobrosDeMasPorVisita");
+  const antes = [
+    { id: 1, fecha: "2026-12-22", cliente: "Coco Plasencia", total: 800, formapago: "Tarjeta de cr\u00E9dito", abonos: [{ fecha: "2026-12-22", monto: 1490 }] },
+    { id: 2, fecha: "2026-12-22", cliente: "Coco Plasencia", total: 690, formapago: "Tarjeta de cr\u00E9dito", abonos: [] }];
+  let d = det(antes);
+  if (d.length !== 1 || d[0].deMas !== 690 || d[0].facturado !== 1490 || d[0].entrada !== 2180) fallo("detecta el desenrede contado dos veces: " + JSON.stringify(d));
+  const bien = [
+    { id: 1, fecha: "2026-12-22", cliente: "Coco Plasencia", total: 800, formapago: "Tarjeta", abonos: [{ fecha: "2026-12-22", monto: 800 }] },
+    { id: 2, fecha: "2026-12-22", cliente: "coco plasencia ", total: 690, formapago: "Tarjeta", abonos: [{ fecha: "2026-12-22", monto: 690 }] },
+    { id: 3, fecha: "2026-12-22", cliente: "Lucky", total: 1490, formapago: "Pago pendiente", abonos: [] },
+    { id: 4, fecha: "2026-12-22", cliente: "Kira", total: 800, formapago: "Efectivo" }];
+  if (det(bien).length !== 0) fallo("sin cobro doble no avisa: " + JSON.stringify(det(bien)));
+  if (det(antes, "2026-12-23").length !== 0) fallo("respeta la fecha desde");
+
+  const otro = enVM("cobrosDeOtroDia")([
+    { id: 5, fecha: "2026-12-03", cliente: "Shadow", total: 1150, abonos: [{ fecha: "2026-12-22", monto: 1150, forma: "Tarjeta de d\u00E9bito" }] },
+    { id: 6, fecha: "2026-12-22", cliente: "Kira", total: 800, abonos: [{ fecha: "2026-12-22", monto: 800 }] }], "2026-12-22");
+  if (otro.length !== 1 || otro[0].fechaVenta !== "2026-12-03" || otro[0].monto !== 1150) fallo("pago de factura vieja fechado hoy: " + JSON.stringify(otro));
+})();
 // Cotizaciones (M25): totales al estilo Alegra, retenciones y estado vencida.
 (() => {
   const fallo = (m) => errores.push("cotizacion: " + m);

@@ -5191,9 +5191,12 @@ function AvisoAntiparasitarios({ seguimientos = [], clientes = [], ventas = [], 
 // agrupar varias ventas del mismo cliente y día (baño + medicamento, por
 // ejemplo); el dinero se va aplicando a cada una hasta agotarse, para que el
 // saldo de cada venta quede bien y no solo el de la factura.
-function repartirCobro(ventasFactura, monto, forma, fechaRec, quien) {
+// `fechaPago` es el dia en que entro el dinero (22 dic 2026): al cobrar hoy una
+// factura vieja que en realidad se pago el dia de la cita, el abono iba con la
+// fecha de HOY y entraba en la caja de hoy (Shadow, Pechurina, Tobby Ovalles).
+function repartirCobro(ventasFactura, monto, forma, fechaRec, quien, fechaPago) {
   let restante = redondeo2(monto);
-  const fechaHoy = hoy();
+  const fechaHoy = fechaPago || hoy();
   return ventasFactura.map((v) => {
     // OJO: montoPorCobrar y NO saldoDe. Una venta pagada completa el mismo día
     // no tiene abonos, así que saldoDe daría el total y le cargaríamos al
@@ -5213,6 +5216,101 @@ function repartirCobro(ventasFactura, monto, forma, fechaRec, quien) {
       fecharecordatorio: quedaSaldo ? (fechaRec || "") : ""
     });
   });
+}
+
+// ─── COBRO DOBLE (22 dic 2026) ───────────────────────────────────────────────
+// Al guardar una factura que vive en Ventas, cada servicio queda como una venta
+// aparte. Antes el pago registrado (abonos) se quedaba ENTERO en la primera
+// venta y las ventas nuevas salian "pagadas" sin abonos, asi que Caja contaba
+// el servicio agregado dos veces (Coco Plasencia: desenrede 690; Ruthy
+// Severino: refuerzo 6,000 colgado de un baño gratis). Ahora el dinero pagado
+// se reparte entre las ventas segun su total, conservando fecha y forma de
+// cada pago. Si sobra (se bajo un precio despues de cobrar), el sobrante se
+// queda en la ultima venta con total, para no perder dinero, y la alerta de
+// Caja lo muestra.
+function repartirAbonosEnVentas(abonos, totales) {
+  const res = (totales || []).map(() => []);
+  const cola = (abonos || []).filter((a) => (Number(a && a.monto) || 0) > 0)
+    .map((a) => ({ a, resta: redondeo2(a.monto) }));
+  let k = 0;
+  (totales || []).forEach((t, i) => {
+    let falta = redondeo2(Math.max(0, Number(t) || 0));
+    while (falta > 0.004 && k < cola.length) {
+      const c = cola[k];
+      const toma = redondeo2(Math.min(falta, c.resta));
+      res[i].push(Object.assign({}, c.a, { monto: toma }));
+      c.resta = redondeo2(c.resta - toma);
+      falta = redondeo2(falta - toma);
+      if (c.resta <= 0.004) k++;
+    }
+  });
+  if (k < cola.length && res.length) {
+    let j = res.length - 1;
+    while (j > 0 && !((Number(totales[j]) || 0) > 0)) j--;
+    for (; k < cola.length; k++) {
+      if (cola[k].resta > 0.004) res[j].push(Object.assign({}, cola[k].a, { monto: cola[k].resta }));
+    }
+  }
+  return res;
+}
+// Lo que Caja cuenta como dinero que entro por una venta, con las mismas reglas
+// que la vista pc_caja_libro: con abonos, la suma de los abonos; sin abonos, el
+// total, salvo que este pendiente o "sin cobro".
+function entradaCajaDeVenta(v) {
+  const ab = abonosDe(v).filter((a) => (Number(a && a.monto) || 0) > 0);
+  if (ab.length) return redondeo2(ab.reduce((n, a) => n + (Number(a.monto) || 0), 0));
+  const fp = String((v && (v.formapago || v.formaPago)) || "").toLowerCase().trim();
+  if (/pendiente|sin cobro|no se le cobr/.test(fp)) return 0;
+  return redondeo2(Number(v && v.total) || 0);
+}
+// Visitas (mismo cliente, mismo dia = una factura) donde Caja cuenta MAS dinero
+// del que se facturo: un pago que cubre otra venta, o pagos mayores que el total.
+// Es la alerta que pidio Victor el 22 dic para no volver a tener ese descuadre.
+function cobrosDeMasPorVisita(ventas, desde) {
+  const grupos = new Map();
+  (ventas || []).forEach((v) => {
+    const f = String((v && v.fecha) || "").slice(0, 10);
+    if (!f || (desde && f < desde)) return;
+    const clave = f + "|" + String(v.cliente || "").toLowerCase().trim();
+    if (!grupos.has(clave)) grupos.set(clave, { clave, fecha: f, cliente: v.cliente || "(sin nombre)", ventas: [] });
+    grupos.get(clave).ventas.push(v);
+  });
+  const out = [];
+  grupos.forEach((g) => {
+    const facturado = redondeo2(g.ventas.reduce((n, v) => n + (Number(v.total) || 0), 0));
+    const entrada = redondeo2(g.ventas.reduce((n, v) => n + entradaCajaDeVenta(v), 0));
+    const deMas = redondeo2(entrada - facturado);
+    if (deMas > 0.5) out.push(Object.assign(g, { facturado, entrada, deMas }));
+  });
+  return out.sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+}
+// Pagos que entran en la caja de `fecha` pero son de facturas de OTRO dia. Puede
+// ser correcto (el cliente vino hoy a pagar una deuda) o un error (se marco
+// pagada hoy una factura que se cobro el dia de la cita): Caja lo muestra para
+// que quien cuadra lo confirme.
+function cobrosDeOtroDia(ventas, fecha) {
+  const out = [];
+  (ventas || []).forEach((v) => {
+    const fv = String((v && v.fecha) || "").slice(0, 10);
+    if (!fv || fv === fecha) return;
+    abonosDe(v).forEach((a) => {
+      if (String((a && a.fecha) || "").slice(0, 10) === fecha && (Number(a.monto) || 0) > 0) {
+        out.push({ venta: v, fechaVenta: fv, monto: redondeo2(a.monto), forma: a.forma || "" });
+      }
+    });
+  });
+  return out;
+}
+// Deja un aviso en el panel de admin de Laura (pc_avisos, solo-admin). Sin
+// permiso o sin red no pasa nada: nunca frena la pantalla.
+async function registrarAvisoPC(aviso) {
+  try {
+    const r = await supaFetch("pc_avisos", "POST", [Object.assign({
+      id: Date.now() * 10 + Math.floor(Math.random() * 10), tipo: "sistema",
+      autor: "Sistema (" + (usuarioActual() || "app") + ")"
+    }, aviso)]);
+    return !(r && r.error);
+  } catch (e) { return false; }
 }
 
 // Subtotal de las lineas de una factura (sin ITBIS), con la misma cuenta que
@@ -5254,6 +5352,10 @@ function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
   const [montoAbono, setMontoAbono] = React.useState("");
   const [fechaRec, setFechaRec] = React.useState("");
   const [guardado, setGuardado] = React.useState(null);
+  // Factura de OTRO dia: hay que decir cuando entro el dinero. Sin esto el pago
+  // iba con la fecha de hoy y descuadraba la caja de hoy (22 dic 2026).
+  const [cuando, setCuando] = React.useState("");       // "" | "hoy" | "factura" | "otra"
+  const [fechaOtra, setFechaOtra] = React.useState("");
 
   const ids = (factura && factura.ventaIds) || [];
   const misVentas = React.useMemo(
@@ -5275,6 +5377,10 @@ function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
   const totalFactura = ed.total;
   const saldo = ed.saldo;
   const recDe = misVentas.map((v) => String(v.fechaRecordatorio || v.fecharecordatorio || "")).filter(Boolean)[0] || "";
+  const fechaFactura = String((factura && factura.fecha) || "").slice(0, 10);
+  const esDeOtroDia = !!fechaFactura && fechaFactura < hoy();
+  const fechaPago = !esDeOtroDia ? hoy()
+    : cuando === "hoy" ? hoy() : cuando === "factura" ? fechaFactura : cuando === "otra" ? fechaOtra : "";
 
   function registrar() {
     // El pago se reparte entre las ventas GUARDADAS: con lineas sin guardar,
@@ -5288,12 +5394,14 @@ function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
       if (monto < saldo && !fechaRec) return avisar("Falta la fecha para recordarle al cliente que termine de pagar.");
     }
     if (!(monto > 0)) return avisar("Esta factura ya est\xE1 saldada.");
-    const actualizadas = repartirCobro(misVentas, monto, forma, esAbono ? fechaRec : "", usuarioActual());
+    if (esDeOtroDia && !fechaPago) return avisar("Esta factura es del " + fechaFactura + ". Elige cu\xE1ndo pag\xF3 el cliente: hoy, el d\xEDa de la factura u otra fecha.");
+    if (fechaPago > hoy()) return avisar("La fecha del pago no puede ser en el futuro.");
+    const actualizadas = repartirCobro(misVentas, monto, forma, esAbono ? fechaRec : "", usuarioActual(), fechaPago);
     const porId = new Map(actualizadas.map((v) => [String(v.id), v]));
     setVentas((prev) => (prev || []).map((v) => porId.get(String(v.id)) || v));
     actualizadas.forEach((v) => { upsertOne("pc_ventas", v).catch((e) => console.error("[PagoDeFactura]", e)); });
-    setGuardado({ monto, queda: redondeo2(saldo - monto) });
-    setMontoAbono(""); setRecibido("");
+    setGuardado({ monto, queda: redondeo2(saldo - monto), fecha: fechaPago });
+    setMontoAbono(""); setRecibido(""); setCuando(""); setFechaOtra("");
   }
 
   if (saldo <= 0 && !ed.editada) {
@@ -5340,6 +5448,19 @@ function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
       E("select", { value: forma, onChange: (e) => setForma(e.target.value), style: COBRO_INPUT },
         ...opcionesMetodoPago("efectivo", forma))),
 
+    esDeOtroDia ? E("div", { style: { background: "#fff", border: "1.5px solid " + (fechaPago ? "#fed7aa" : C.rojo),
+      borderRadius: 8, padding: "9px 12px" } },
+      E("label", { style: COBRO_LABEL }, "\u{1F4C5} \xBFCu\xE1ndo pag\xF3? La factura es del " + fechaFactura),
+      E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
+        [["hoy", "Hoy (" + hoy() + ")"], ["factura", "El d\xEDa de la factura (" + fechaFactura + ")"], ["otra", "Otra fecha"]].map((op) =>
+          E("button", { key: op[0], onClick: () => setCuando(op[0]),
+            style: { background: cuando === op[0] ? "#92400e" : "#fff", color: cuando === op[0] ? "#fff" : "#92400e",
+              border: "1.5px solid #d97706", borderRadius: 8, padding: "7px 11px", fontSize: 12, fontWeight: 800, cursor: "pointer" } }, op[1]))),
+      cuando === "otra" ? E("input", { type: "date", value: fechaOtra, min: fechaFactura, max: hoy(),
+        onChange: (e) => setFechaOtra(e.target.value), style: Object.assign({}, COBRO_INPUT, { marginTop: 6 }) }) : null,
+      E("div", { style: { fontSize: 11.5, color: C.grisd, marginTop: 5 } },
+        "El pago entra en la caja de ese d\xEDa. Si el cliente pag\xF3 cuando se le atendi\xF3, elige el d\xEDa de la factura.")) : null,
+
     modo === "abono" ? E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } },
       E("div", { style: { flex: "1 1 150px" } },
         E("label", { style: COBRO_LABEL }, "\xBFCu\xE1nto abona?"),
@@ -5376,7 +5497,7 @@ function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
 
     guardado ? E("div", { style: { background: "#d1fae5", border: "1.5px solid #059669", borderRadius: 8,
       padding: "9px 12px", fontSize: 12.5, fontWeight: 700, color: "#065f46" } },
-      "Guardado: " + RD(guardado.monto) +
+      "Guardado: " + RD(guardado.monto) + (guardado.fecha && guardado.fecha !== hoy() ? " con fecha " + guardado.fecha : "") +
       (guardado.queda > 0 ? " \xB7 queda debiendo " + RD(guardado.queda) : " \xB7 factura saldada")) : null);
 }
 // jsPDF con las fuentes estándar no dibuja emojis: salían como "Ø=Ü>".
@@ -6206,9 +6327,33 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       }
     }
 
+    // El dinero ya pagado (abonos) se reparte entre las ventas que quedan, cada
+    // una hasta su total (22 dic 2026). Antes se quedaba entero en la primera y
+    // las ventas nuevas contaban OTRA VEZ en Caja.
+    const pool = grupoOriginal.reduce((arr, v) => arr.concat(abonosDe(v)), [])
+      .filter((a) => (Number(a && a.monto) || 0) > 0)
+      .sort((a, b) => String(a.fecha || "").localeCompare(String(b.fecha || "")));
+    if (pool.length) {
+      const reparto = repartirAbonosEnVentas(pool, actualizadas.map((v) => v.total));
+      reparto.forEach((abonos, i) => {
+        actualizadas[i] = Object.assign({}, actualizadas[i], { abonos, abonado: abonadoDe({ abonos }) });
+      });
+    }
+
     const idsGrupo = new Set(grupoOriginal.map((x) => String(x.id)));
     setVentas((vs) => [...vs.filter((x) => !idsGrupo.has(String(x.id))), ...actualizadas]);
     if (deleteVenta) aBorrar.forEach((v) => { try { deleteVenta(v.id); } catch {} });
+    // Si aun asi esta visita cuenta mas dinero del que se facturo, se avisa en el
+    // momento y queda en el panel de avisos de Laura.
+    const deMas = cobrosDeMasPorVisita(actualizadas)[0];
+    if (deMas) {
+      avisar("Ojo: en Caja, " + (datos.mascota || "esta factura") + " cuenta " + RD(deMas.entrada) + " cobrados por " +
+        RD(deMas.facturado) + " facturados (" + RD(deMas.deMas) + " de m\xE1s). Revisa los pagos de esta factura.", "error");
+      registrarAvisoPC({ tipo: "venta", titulo: "Posible cobro doble: " + (datos.mascota || "factura") + " (" + (datos.fecha || "") + ")",
+        detalle: "Caja cuenta " + RD(deMas.entrada) + " cobrados y la factura es de " + RD(deMas.facturado) + " (" + RD(deMas.deMas) +
+          " de m\xE1s). Revisa los pagos de la factura antes de cuadrar.",
+        entidad: "doble_cobro", entidad_id: deMas.clave + "|" + deMas.deMas });
+    }
     return true;
   }
   // Borra una factura. Si viene del registro de ventas, borra tambien esas ventas
@@ -22565,7 +22710,7 @@ function CierreCaja({ esAdmin = true }) {
     E("p", { style: { color: "#5a6472", fontSize: 13, marginBottom: 14 } },
       "Saldo inicial + entradas − salidas = saldo final. El arqueo cuadra el EFECTIVO de la gaveta; el libro muestra todos los métodos."),
     E("div", { style: { display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 18 } }, MODOS.map(([i, t]) => tab(i, t))),
-    modo === "dia"     ? E(CajaDia, null)
+    modo === "dia"     ? E(CajaDia, { esAdmin })
     : modo === "cuentas" ? E(CajaCuentas, null)
     : E(CajaReporte, { modo, key: modo }));
 }
@@ -23245,7 +23390,7 @@ function ModalSaldoBanco({ fecha, cuenta, ocupado, onCerrar, onGuardar }) {
 
 // El dia a dia: abrir caja, ver el libro movimiento a movimiento, anotar lo que
 // no es ni venta ni gasto, y cerrar contando el efectivo de la gaveta.
-function CajaDia() {
+function CajaDia({ esAdmin = false } = {}) {
   const E = React.createElement;
   const C = { verde: "#1a6b3a", azul: "#1a4fa0", grisd: "#5a6472", rojo: "#c0392b",
               gold: "#b8860b", borde: "#e0e4e8" };
@@ -23262,6 +23407,11 @@ function CajaDia() {
   const [filtroCategoria, setFiltroCategoria] = React.useState("");
   const [modal, setModal] = React.useState("");       // "abrir" | "movimiento" | "cerrar"
   const [sinCerrar, setSinCerrar] = React.useState([]); // dias anteriores que quedaron abiertos
+  // Ventas de los ultimos 60 dias, para la alerta de cobro doble (22 dic 2026).
+  const [ventasRev, setVentasRev] = React.useState([]);
+  const [revisados, setRevisados] = React.useState(() => {
+    try { return JSON.parse(localStorage.getItem("pc_doble_cobro_ok") || "{}"); } catch (e) { return {}; }
+  });
 
   const cargar = React.useCallback(async () => {
     setCargando(true);
@@ -23275,6 +23425,13 @@ function CajaDia() {
         supaFetch("pc_caja_dia", "GET", null, "?estado=eq.abierta&fecha=lt." + hoy() + "&select=fecha&order=fecha.desc&limit=10")
       ]);
       setSinCerrar(Array.isArray(ab) ? ab.map((x) => String(x.fecha).slice(0, 10)) : []);
+      try {
+        const d0 = new Date(fecha + "T12:00:00"); d0.setDate(d0.getDate() - 60);
+        const desde = d0.toISOString().slice(0, 10);
+        const vs = await supaFetch("pc_ventas", "GET", null,
+          "?select=id,fecha,cliente,servicio,total,formapago,abonos&fecha=gte." + desde + "&order=id.asc&limit=5000");
+        setVentasRev(Array.isArray(vs) ? vs : []);
+      } catch (e) { setVentasRev([]); }
       setLibro(Array.isArray(mov) ? mov : []);
       setDia(Array.isArray(d) && d.length ? d[0] : null);
       setResumen(Array.isArray(r) && r.length ? r[0] : null);
@@ -23289,6 +23446,39 @@ function CajaDia() {
   const abierta = dia && dia.estado === "abierta";
   const cerrada = dia && dia.estado === "cerrada";
   const num = (x) => Number(x) || 0;
+
+  // ALERTA DE COBRO DOBLE (Victor, 22 dic 2026): visitas donde Caja cuenta mas
+  // dinero del que se facturo, y pagos de facturas de otros dias que entran hoy.
+  const dobles = React.useMemo(() => cobrosDeMasPorVisita(ventasRev)
+    .filter((g) => !revisados[g.clave + "|" + g.deMas]), [ventasRev, revisados]);
+  const deOtroDia = React.useMemo(() => cobrosDeOtroDia(ventasRev, fecha), [ventasRev, fecha]);
+  function marcarRevisado(g) {
+    const n = Object.assign({}, revisados, { [g.clave + "|" + g.deMas]: new Date().toISOString() });
+    setRevisados(n);
+    try { guardarLocal("pc_doble_cobro_ok", n); } catch (e) {}
+  }
+  // Cada caso nuevo deja UN aviso en el panel de Laura (solo el admin puede escribirlos).
+  React.useEffect(() => {
+    if (!esAdmin || !dobles.length) return;
+    let vivo = true;
+    (async () => {
+      let ya = [];
+      try {
+        const r = await supaFetch("pc_avisos", "GET", null, "?select=entidad_id&entidad=eq.doble_cobro&limit=1000");
+        ya = Array.isArray(r) ? r.map((x) => String(x.entidad_id)) : null;
+      } catch (e) { ya = null; }
+      if (!vivo || ya === null) return;
+      for (const g of dobles) {
+        const idAviso = g.clave + "|" + g.deMas;
+        if (ya.includes(idAviso)) continue;
+        await registrarAvisoPC({ tipo: "venta", titulo: "Posible cobro doble: " + g.cliente + " (" + g.fecha + ")",
+          detalle: "Caja cuenta " + RD(g.entrada) + " cobrados y la factura es de " + RD(g.facturado) + " (" + RD(g.deMas) +
+            " de m\xE1s). Un pago cubre otra venta del mismo d\xEDa o pasa del total. Revisa los pagos de esa factura.",
+          entidad: "doble_cobro", entidad_id: idAviso });
+      }
+    })();
+    return () => { vivo = false; };
+  }, [esAdmin, dobles.map((g) => g.clave + "|" + g.deMas).join(",")]);
 
   // El saldo acumulado (la 8ª columna) se calcula al leer, no se guarda: depende
   // del rango y del orden que se este mirando.
@@ -23456,6 +23646,32 @@ function CajaDia() {
     sinCerrar.filter((f) => f !== fecha).length > 0 && E("div", { style: { background: "#fff7e6", border: "1.5px solid #f59e0b", color: "#92400e", borderRadius: 9, padding: "11px 13px", fontSize: 13, marginBottom: 14, fontWeight: 600, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } },
       E("span", null, "\u26A0\uFE0F Hay d\xEDas anteriores sin cerrar. Ci\xE9rralos para que el saldo inicial de hoy sea el correcto:"),
       sinCerrar.filter((f) => f !== fecha).map((f) => E("button", { key: f, onClick: () => setFecha(f), style: btn("#fff", "#92400e", "#f59e0b") }, "Ir al " + f))),
+
+    dobles.length > 0 && E("div", { style: { background: "#fdeaea", border: "1.5px solid " + C.rojo, borderRadius: 9, padding: "11px 13px", fontSize: 13, marginBottom: 14 } },
+      E("div", { style: { fontWeight: 800, color: C.rojo, marginBottom: 6 } },
+        "\u26A0\uFE0F Posible cobro doble en " + dobles.length + " factura(s): Caja cuenta m\xE1s dinero del que se factur\xF3"),
+      E("div", { style: { fontSize: 12, color: "#7f1d1d", marginBottom: 8 } },
+        "Pasa cuando un pago cubre otra venta del mismo cliente y d\xEDa, o cuando los pagos pasan del total. Abre la factura en Facturas y revisa sus pagos antes de cuadrar."),
+      dobles.slice(0, 8).map((g) => E("div", { key: g.clave, style: { display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap",
+        background: "#fff", border: "1px solid #f3c4c4", borderRadius: 8, padding: "8px 11px", marginBottom: 5 } },
+        E("div", { style: { flex: 1, minWidth: 200 } },
+          E("div", { style: { fontWeight: 800 } }, g.cliente + " \xB7 " + g.fecha),
+          E("div", { style: { fontSize: 12, color: C.grisd } },
+            "Facturado " + RDc(g.facturado) + " \xB7 cuenta en Caja " + RDc(g.entrada) + " \xB7 ",
+            E("b", { style: { color: C.rojo } }, RDc(g.deMas) + " de m\xE1s"))),
+        g.fecha !== fecha ? E("button", { onClick: () => setFecha(g.fecha), style: btn("#fff", C.rojo, "#f3c4c4") }, "Ver ese d\xEDa") : null,
+        E("button", { onClick: () => marcarRevisado(g), title: "Ocultar este caso en este equipo. Si cambian los pagos, vuelve a salir.",
+          style: btn("#fff", "#334155", C.borde) }, "Ya lo revis\xE9"))),
+      dobles.length > 8 ? E("div", { style: { fontSize: 12, color: C.grisd } }, "y " + (dobles.length - 8) + " m\xE1s\u2026") : null),
+
+    deOtroDia.length > 0 && E("div", { style: { background: "#fff7e6", border: "1.5px solid #f59e0b", color: "#92400e", borderRadius: 9, padding: "11px 13px", fontSize: 13, marginBottom: 14 } },
+      E("div", { style: { fontWeight: 800, marginBottom: 4 } },
+        "Entran este d\xEDa " + deOtroDia.length + " pago(s) de facturas de otros d\xEDas \xB7 " + RDc(deOtroDia.reduce((n, x) => n + x.monto, 0))),
+      E("div", { style: { fontSize: 12, marginBottom: 6 } },
+        "Si el cliente vino a pagar este d\xEDa, est\xE1 bien. Si pag\xF3 el d\xEDa de la cita, ese pago no va en esta caja."),
+      deOtroDia.map((x, i) => E("div", { key: i, style: { fontSize: 12.5, padding: "2px 0" } },
+        "\u2022 " + (x.venta.cliente || "(sin nombre)") + " \xB7 factura del " + x.fechaVenta + " \xB7 " +
+        (x.venta.servicio || "") + " \xB7 " + RDc(x.monto) + (x.forma ? " (" + x.forma + ")" : "")))),
 
     cargando ? E("div", { style: { color: C.grisd, padding: "28px 0" } }, "Cargando…") : E(React.Fragment, null,
       E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 } },
