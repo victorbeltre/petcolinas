@@ -28,7 +28,7 @@ const sandbox = {
   // Ventana de impresión falsa: guarda el HTML que se le escribe para poder
   // comprobar lo que saldría en el papel (receta, factura impresa...).
   open: () => ({ document: { write(h) { impreso = h; }, close() {} }, print() {} }),
-  Intl, Date, Math, JSON, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN,
+  URLSearchParams, Intl, Date, Math, JSON, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN,
   Number, String, Object, Array, Set, Map, RegExp, Error, Promise,
 };
 sandbox.window = sandbox; sandbox.globalThis = sandbox;
@@ -439,6 +439,26 @@ render("CampanaResenas", sandbox.CampanaResenas, { clientes, ventas, firmaPorDef
   if (m(1462, 962) !== 52) errores.push("margen: costo 962 y venta 1462 debe dar 52% (sobre el costo), dio " + m(1462, 962));
   if (m(100, 100) !== 0 || m(150, 100) !== 50 || m(80, 100) !== -20) errores.push("margen: 100->100=0%, 100->150=50%, 100->80=-20%");
   if (m(100, 0) !== null || m(0, 50) !== null) errores.push("margen: sin costo o sin precio no hay porcentaje");
+})();
+// Proxima cita (22 dic 2026): "vacunas" contiene "unas" y proponia "Baño y corte";
+// el refuerzo anual con consulta va al año; la primera vacuna a 3 semanas.
+(() => {
+  const sug = enVM("proximaCitaSugerida");
+  const lbl = (t) => { const r = sug(t, "2026-12-22"); return r ? r.label + "/" + r.dias : "null"; };
+  const casos = [
+    ["Refuerzo anual ( consulta + muestra + vacunas: quintuple, bordetella y rabia)", "Refuerzo de vacuna/365"],
+    ["Mi primera vacuna canina", "Siguiente dosis de vacuna/21"],
+    ["Vacuna rabia", "Refuerzo de vacuna/365"],
+    ["Consulta", "Control veterinario/30"],
+    ["Baño pequeño", "Baño y corte/28"],
+    ["Corte de uñas", "Baño y corte/28"],
+    ["Hemograma", "null"],
+  ];
+  for (const [t, esperado] of casos) if (lbl(t) !== esperado) errores.push("proxima cita: \"" + t + "\" debe dar " + esperado + ", dio " + lbl(t));
+  const b = enVM("bloqueProximaCitaWA")({ fecha: "2027-01-10", hora: "15:30", label: "Control" }, "Rocky");
+  if (!/calendar\.google\.com\/calendar\/render\?/.test(b) || !/20270110T193000Z/.test(b)) errores.push("proxima cita: el enlace de Google Calendar no sale o no esta a la hora de RD");
+  if (!enVM("msgMascotaLista")({ nombreMascota: "Rocky" }, b).includes("calendar.google.com")) errores.push("proxima cita: el aviso de mascota lista no lleva el enlace");
+  if (enVM("bloqueProximaCitaWA")(null, "Rocky") !== "") errores.push("proxima cita: sin fecha no debe agregar nada");
 })();
 // Recetarios (M24): edad desde el nacimiento, fecha dd/mm/aaaa, y las
 // indicaciones bajan de letra para caber en la hoja (y avisan si no caben).

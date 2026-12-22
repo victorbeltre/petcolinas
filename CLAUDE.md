@@ -431,6 +431,17 @@ reservan su numero en la base al crearse. Si cambia fecha/mascota (cambia el id)
 mueve con `pc_mover_numero_factura`. Sin respuesta de la base cae al contador local de antes.
 Numeros viejos repetidos (antes del 2018) se dejan como estan; los nuevos son unicos (indice).
 
+## PROXIMA CITA EN EL WHATSAPP DEL PORTAL VETERINARIO (22 dic 2026)
+Victor: lo mismo que la factura del admin, en "Facturar" de la doctora. Los botones 💬 y ✅
+("mascota lista") de "Servicios del dia" agregan "Su proxima cita" + enlace de Google Calendar
+(`bloqueProximaCitaWA`, el mismo que usa `enviarPDFWhatsApp`). Fecha: cita futura ya agendada
+de esa mascota; si no, `CADENCIA_SERVICIO`; si el servicio no tiene ritmo, se le pregunta a la
+doctora en cuantos dias vuelve y la cita queda en la Agenda (vacio = sin proxima cita).
+Solo con `conProximaCita: true` (portal vet); el groomer no lo tiene.
+Cadencia corregida ese dia (afecta tambien al admin): "vacunas" contenia "unas" y proponia
+"Baño y corte" a 28 dias (ahora la regla de grooming va con limites de palabra); el
+"Refuerzo anual (consulta + ...)" ya no cae en control a 30 dias; "Mi primera vacuna" = 21 dias.
+
 ## AVISOS DEL SISTEMA (M45, 20 dic 2026)
 Victor: "Siempre pon esos avisos en el panel de admin de Laura, para que cuando ella entre ya
 vea esas notificaciones de todo lo que ha pasado". Laura entra con la cuenta de ADMIN.

@@ -1981,14 +1981,16 @@ function nombreMascota(c) { return (c && (c.nombreMascota || c.nombremascota)) |
 // cliente acaba de recibir el servicio y esta mas dispuesto a dejarla.
 const GOOGLE_RESENA_URL = "https://search.google.com/local/writereview?placeid=ChIJ2-vO-zFhpY4RKsqBAr6TjEU";
 const lineaResenaGoogle = () => "\n\n⭐ *¿Cómo le atendimos?* Su opinión nos ayuda muchísimo. Déjenos una reseña en Google, toma un minuto:\n" + GOOGLE_RESENA_URL;
-function msgMascotaLista(c) {
+// `extra`: bloque opcional que va antes de la reseña (la proxima cita con su
+// enlace de Google Calendar, en el portal de la veterinaria).
+function msgMascotaLista(c, extra) {
   return "🐾 *¡Su mascota está lista!* 🐾\n\n" +
     "Hola " + nombreDuenio(c) + ", le informamos que *" + (nombreMascota(c) || "su mascota") + "* ya está lista para recoger.\n\n" +
     "⏰ *Horario:* Lunes, Miércoles-Domingo\n" +
     "📍 *Dirección:* Plaza Las Colinas, Santo Domingo Oeste\n" +
     "📞 *Teléfono:* 809-752-6806\n\n" +
     "⚠️ *Nota Importante:* Una vez pasadas las dos primeras horas de haber culminado el servicio y enviado este mensaje, se procederá a cobrar un monto de *RD$400 adicionales por cada hora transcurrida* por servicios de Day Care.\n\n" +
-    "¡Gracias por confiar en PetColinas! 💖" + lineaResenaGoogle();
+    "¡Gracias por confiar en PetColinas! 💖" + (extra || "") + lineaResenaGoogle();
 }
 // ─── CAMPAÑA DE RESEÑAS EN GOOGLE (M22, oct 2026) ───────────────────────────
 // Pedirle la reseña a TODOS los clientes, uno por uno, con un mensaje que se
@@ -5550,6 +5552,21 @@ function resolverClienteVenta(v, clientes) {
   return parciales.length > 1 ? ambiguo : vacio;
 }
 
+// Bloque "Su proxima cita" + enlace de Google Calendar que va al final de un
+// WhatsApp al cliente. Lo usan la factura del admin (enviarPDFWhatsApp) y los
+// botones de WhatsApp del portal de la veterinaria (22 dic 2026, Victor), asi
+// los dos dicen lo mismo. Sin fecha devuelve "" y el mensaje sale como antes.
+function bloqueProximaCitaWA(pc, mascota) {
+  if (!pc || !pc.fecha) return "";
+  const enlaceCal = enlaceCalendarioGoogle(
+    sinEmoji(String(pc.label || "Pr\xF3xima cita")) + " — " + (mascota || "") + " \xB7 PetColinas",
+    pc.fecha, pc.hora || "10:00", 60,
+    "Cita de " + (mascota || "") + " en PetColinas. " + sinEmoji(String(pc.label || ""))
+  );
+  return "\n\n\u{1F5D3}️ Su pr\xF3xima cita: *" + fechaLargaRD(pc.fecha) + (pc.hora ? " a las " + pc.hora : "") + "*" +
+    "\n" + sinEmoji(String(pc.label || "")) +
+    (enlaceCal ? "\n\n\u{1F4C5} T\xF3quelo para guardarla en su calendario:\n" + enlaceCal : "");
+}
 function enviarPDFWhatsApp(f, clientes) {
   const telRaw = resolverTelFactura(f, clientes);
   const tel = telRaw ? (telRaw.length >= 11 ? telRaw : "1" + telRaw) : "";
@@ -5566,18 +5583,7 @@ function enviarPDFWhatsApp(f, clientes) {
   // Si hay proxima cita (agendada de verdad o puesta a mano al facturar), se
   // avisa en el propio texto del chat, no solo impresa en el PDF adjunto: es
   // lo que de verdad se lee primero.
-  let lineasProxima = "";
-  if (f.proximaCita && f.proximaCita.fecha) {
-    const pc = f.proximaCita;
-    const enlaceCal = enlaceCalendarioGoogle(
-      sinEmoji(String(pc.label || "Pr\xF3xima cita")) + " — " + (f.mascota || "") + " \xB7 PetColinas",
-      pc.fecha, pc.hora || "10:00", 60,
-      "Cita de " + (f.mascota || "") + " en PetColinas. " + sinEmoji(String(pc.label || ""))
-    );
-    lineasProxima = "\n\n\u{1F5D3}️ Su pr\xF3xima cita: *" + fechaLargaRD(pc.fecha) + (pc.hora ? " a las " + pc.hora : "") + "*" +
-      "\n" + sinEmoji(String(pc.label || "")) +
-      (enlaceCal ? "\n\n\u{1F4C5} T\xF3quelo para guardarla en su calendario:\n" + enlaceCal : "");
-  }
+  const lineasProxima = bloqueProximaCitaWA(f.proximaCita, f.mascota);
   // El NCF va en el texto del chat, no solo dentro del PDF adjunto: al cliente
   // que lo necesita para su contabilidad le sirve poder copiarlo del mensaje.
   // Programa de lealtad (solo facturas con baño). Va en el texto del chat, no
@@ -9765,11 +9771,18 @@ const CADENCIA_SERVICIO = [
   // que coincida y "antipulga" tambien coincide.
   { re: /nexgard|frontline|simparica|pipeta|spot ?on|antipulga|garrapat|fiprostar|protek/i, no: /bravecto|ferox|nex ?gard ?spectra/i,
                                                                           dias: 30,  tipo: "consulta", label: "Refuerzo antipulgas" },
-  { re: /rabia|qu[íi]ntuple|s[ée]xtuple|giardia|bordetella|vacuna/i,
+  // Cachorro/gatito con su primera vacuna: la siguiente dosis del esquema va a las
+  // 3 semanas, no al año (22 dic 2026). Va antes que el generico de vacuna.
+  { re: /primera vacuna/i,                                                dias: 21,  tipo: "consulta", label: "Siguiente dosis de vacuna" },
+  { re: /rabia|qu[íi]ntuple|s[ée]xtuple|giardia|bordetella|vacuna/i, no: /primera vacuna/i,
                                                                           dias: 365, tipo: "consulta", label: "Refuerzo de vacuna" },
   { re: /desparasit|albendazol|oxantel|panacob|ivermectina/i,             dias: 90,  tipo: "consulta", label: "Desparasitaci\xF3n" },
-  { re: /consulta|control|revisi[óo]n/i,                            dias: 30,  tipo: "consulta", label: "Control veterinario" },
-  { re: /ba[ñn]o|corte|grooming|pulido|u[ñn]as|spa/i,          dias: 28,  tipo: "grooming", label: "Ba\xF1o y corte" }
+  // El "Refuerzo anual (consulta + muestra + vacunas...)" trae la consulta dentro
+  // del paquete: no es un control a los 30 dias, vuelve al año por el refuerzo.
+  { re: /consulta|control|revisi[óo]n/i, no: /refuerzo anual/i,     dias: 30,  tipo: "consulta", label: "Control veterinario" },
+  // Con limites de palabra: "vacunas" contiene "unas" y "spa" sale dentro de otras
+  // palabras; sin esto un refuerzo de vacunas proponia "Baño y corte" a 28 dias.
+  { re: /\bba[ñn]o|\bcorte\b|grooming|pulido|\bu[ñn]as\b|\bspa\b/i,  dias: 28,  tipo: "grooming", label: "Ba\xF1o y corte" }
 ];
 function sumarDias(fechaISO, n) {
   const base = String(fechaISO || "").slice(0, 10);
@@ -20229,7 +20242,43 @@ function parseItemsFactura(x) {
   return [];
 }
 
-function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventario = [], setInventario, acento, tarifasGrmProp, tarifasVetProp }) {
+function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventario = [], setInventario, acento, tarifasGrmProp, tarifasVetProp, citas = [], setCitas, conProximaCita = false }) {
+  // Proxima cita en el WhatsApp (portal de la veterinaria, 22 dic 2026, Victor):
+  // lo mismo que hace la factura del admin. Si la mascota ya tiene una cita
+  // futura en la Agenda, se usa esa; si no, la fecha sale de CADENCIA_SERVICIO
+  // segun lo que se hizo. Si el servicio no tiene ritmo conocido, se le pregunta
+  // a la doctora en cuantos dias vuelve y la cita queda en la Agenda (vacio =
+  // el mensaje sale sin proxima cita, como antes).
+  function bloqueProximaDeVenta(v) {
+    if (!conProximaCita || !v) return "";
+    const mascota = String(v.cliente || "").trim();
+    const f = { mascota, fecha: v.fecha, items: parseItemsFactura(v.items), servicio: v.servicio || v.descripcion || "" };
+    let pc = proximaCitaDeFactura(f, citas);
+    if (!pc) {
+      const resp = window.prompt(
+        "Este servicio no tiene una fecha de regreso autom\xE1tica.\n\n" +
+        "\xBFEn cu\xE1ntos d\xEDas deber\xEDa volver " + (mascota || "la mascota") + "? " +
+        "(deja vac\xEDo para enviar el mensaje sin pr\xF3xima cita)", "");
+      const dias = parseInt(resp, 10);
+      if (!(Number.isFinite(dias) && dias > 0)) return "";
+      const fechaProx = evitarDomingo(sumarDias(v.fecha || hoy(), dias));
+      const label = sinEmoji(String(v.servicio || v.descripcion || "Pr\xF3xima cita"));
+      pc = { fecha: fechaProx, hora: "10:00", label, agendada: true };
+      if (typeof setCitas === "function") {
+        const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === mascota.toLowerCase());
+        const citaManual = {
+          id: Date.now(), fecha: fechaProx, hora: "10:00",
+          nombreMascota: mascota, nombreCliente: (cli && cli.nombrePropietario) || "",
+          telefono: String((cli && cli.telefono) || "").replace(/\D/g, ""),
+          servicio: label, tipo: "consulta", empleado: usuario.nombre, estado: "pendiente", precio: 0,
+          notas: "Agendada a mano al avisar por WhatsApp el " + hoy() + " (" + dias + " d\xEDas)"
+        };
+        setCitas((prev) => [...(prev || []), citaManual]);
+        upsertOne("pc_citas", citaManual).catch((e) => console.warn("[FacturarEmpleado proxima cita]", e));
+      }
+    }
+    return bloqueProximaCitaWA(pc, mascota);
+  }
   const [sugEditKey, setSugEditKey] = React.useState(null);   // linea de la edicion con el desplegable abierto
   const [categoria, setCategoria] = React.useState("grooming");
   const [cliente, setCliente] = React.useState("");
@@ -20815,7 +20864,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
             )
           ),
           React.createElement("div", { style:{ color:CC.gris, fontSize:11, marginBottom:10 }},
-            "Toca 💬 para escribirle al dueño por WhatsApp."),
+            "Toca 💬 para escribirle al dueño por WhatsApp." + (conProximaCita ? " El mensaje lleva su próxima cita con el enlace para guardarla en Google Calendar." : "")),
           (() => {
             const hoyStr = fechaLocal();
             const desde = (() => { const d = new Date(); d.setDate(d.getDate() - 6); return fechaLocal(d); })();
@@ -20852,7 +20901,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
                   React.createElement("div", { style:{ fontWeight:700, color:CC.verde }}, RD2(v.total)),
                   React.createElement("button", {
                     onClick: () => q.estado === "ok"
-                      ? abrirWA(q.tel, msgWA)
+                      ? abrirWA(q.tel, msgWA + bloqueProximaDeVenta(v))
                       : avisar(q.estado === "ambiguo"
                           ? "Hay varios clientes que encajan con \"" + (v.cliente||"") + "\" en el CRM. Abre su ficha y escríbele desde ahí, para no mandarle el mensaje al dueño equivocado."
                           : "No hay teléfono guardado para \"" + (v.cliente||"") + "\". Agrégalo en la ficha del CRM y la próxima vez se abre solo.", "aviso"),
@@ -20863,7 +20912,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
                   // las 2 horas y los RD$400/hora de Day Care. Solo sale cuando se
                   // sabe a quien se le escribe.
                   q.estado === "ok" && React.createElement("button", {
-                    onClick: () => abrirWA(q.tel, msgMascotaLista(q.ficha)),
+                    onClick: () => abrirWA(q.tel, msgMascotaLista(q.ficha, bloqueProximaDeVenta(v))),
                     title: "Avisarle a " + (q.duenio || v.cliente) + " que su mascota está lista (incluye la nota de las 2 horas)",
                     style:{ background:"#fff", color:"#15803d", border:"1px solid #25D366", borderRadius:6, padding:"3px 8px", cursor:"pointer", fontSize:11, fontWeight:700 }
                   }, "✅"),
@@ -21682,7 +21731,7 @@ function PortalVeterinaria({ session, onLogout, ventas, setVentas, clientes, set
       tabVet === "reportes_lab"  && React.createElement(ReportesLab, { usuario, clientes, fichas, setFichas }),
       tabVet === "vacunas"       && React.createElement(VacunasVet, { usuario, ventas, clientes, historias }),
       tabVet === "mis_servicios"  && React.createElement(MisServiciosVet,  { usuario, ventas }),
-      tabVet === "facturar_vet"   && React.createElement(FacturarEmpleado, { usuario, ventas, setVentas, clientes, inventario: (inventario.length ? inventario : (window.__inventarioGlobal || [])), setInventario, acento: "#db2777", tarifasGrmProp: tarifasGrmVivo, tarifasVetProp: tarifasVetVivo }),
+      tabVet === "facturar_vet"   && React.createElement(FacturarEmpleado, { usuario, ventas, setVentas, clientes, inventario: (inventario.length ? inventario : (window.__inventarioGlobal || [])), setInventario, acento: "#db2777", tarifasGrmProp: tarifasGrmVivo, tarifasVetProp: tarifasVetVivo, citas, setCitas, conProximaCita: true }),
       tabVet === "cobros_vet"     && React.createElement(Cobros, { ventas, setVentas, clientes, soloPropio: usuario.nombre.split(" ")[0] }),
       // Ventas, Facturas e Inventario: las mismas pantallas que usa el admin, con el estado del portal.
       // Borrar una venta sigue siendo solo del admin desde su pantalla.
