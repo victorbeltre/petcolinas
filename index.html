@@ -5305,8 +5305,9 @@ function cobrosDeOtroDia(ventas, fecha) {
 // permiso o sin red no pasa nada: nunca frena la pantalla.
 async function registrarAvisoPC(aviso) {
   try {
+    // El id lo pone la base (identity GENERATED ALWAYS): mandarlo hace fallar el insert.
     const r = await supaFetch("pc_avisos", "POST", [Object.assign({
-      id: Date.now() * 10 + Math.floor(Math.random() * 10), tipo: "sistema",
+      tipo: "sistema",
       autor: "Sistema (" + (usuarioActual() || "app") + ")"
     }, aviso)]);
     return !(r && r.error);
