@@ -419,6 +419,19 @@ desglose el ITBIS por linea (hoy Facturas aplica ITBIS a todo el documento).
 - Los MARTES no se abre: no proponer promociones ni leer como "dia flojo" las ventas bajas del martes.
 - Cuentas por cobrar de jul-ago 2026 (~RD$ 107 mil): Victor dice que SI se cobraron, falto anotarlo.
 
+## DASHBOARD: VETERINARIA DEL MES (24 dic 2026, Victor)
+"Comisiones del mes" ya no muestra a Aylein ni a Valentina (no trabajan aqui): una sola
+tarjeta "Dra. Naylan Perez — Veterinaria" con sus servicios del mes y lo vendido en
+veterinaria (lineas de veterinaria, tambien dentro de facturas mixtas). NO muestra un monto
+de comision: la suya es tarifa fija por servicio + 5% de la ganancia de productos (M30) y esa
+tarifa vive tras la clave de Nomina; el 30% del total que se mostraba antes no era lo que se
+le paga. El detalle lleva un boton a Nomina.
+BUG arreglado: en Ventas, al tocar "Veterinaria" el selector quedaba en "e2" (Aylein) aunque
+la lista solo muestra a Naylan, y la venta se guardaba como "Aylein" (67 ventas desde el
+29 ago 2026). En Nomina las comisiones de SERVICIOS no cambian (van por tarifa), pero el 5%
+de farmacia de esos productos no le contaba a nadie. Esas ventas NO se reetiquetaron
+(pendiente del si de Victor).
+
 ## NUMEROS DE FACTURA (M41, 3 dic 2026)
 Antes cada navegador repartia los numeros de las facturas armadas desde ventas con su propio
 contador (localStorage `pc_fact_nums`): una factura sin guardar tenia numeros distintos en cada
