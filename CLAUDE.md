@@ -431,6 +431,10 @@ la lista solo muestra a Naylan, y la venta se guardaba como "Aylein" (67 ventas 
 29 ago 2026). En Nomina las comisiones de SERVICIOS no cambian (van por tarifa), pero el 5%
 de farmacia de esos productos no le contaba a nadie. Esas ventas NO se reetiquetaron
 (pendiente del si de Victor).
+VENDIDO POR (24 dic 2026, Victor): en Ventas, con Veterinaria o Farmacia, "Vendido por" empieza
+vacio y es OBLIGATORIO (Naylan, Alexander, Laura, Leydeli, Victor): a veces vende la doctora y a
+veces quien esta en caja. Se guarda en recibidopor; el 5% de los productos va a quien vendio (solo
+Naylan y Alexander ganan); los servicios siguen yendo a quien tiene la tarifa. "Cobrado por" es aparte.
 
 ## NUMEROS DE FACTURA (M41, 3 dic 2026)
 Antes cada navegador repartia los numeros de las facturas armadas desde ventas con su propio
