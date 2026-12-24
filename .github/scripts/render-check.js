@@ -288,36 +288,70 @@ render("Gastos", sandbox.Gastos, {
   const txt = JSON.stringify(salida, (k, v) => (typeof v === "function" ? undefined : v));
   if (!txt.includes("Tarjeta empresarial")) errores.push("TarjetaPorCuenta: la tarjeta empresarial no aparece en ningun bloque");
 })();
-// M21 · Resultados de laboratorio. REGLA: el documento se usa como imagen; NUNCA
-// se lee ni se reescribe un resultado. Una version anterior hacia OCR y cambio
-// valores al probarla con una foto. Si alguien vuelve a meter lectura, esto falla.
+// M21 · Resultados de laboratorio (regla de Victor del 24 dic 2026). La hoja que
+// recibe el cliente es 100% PetColinas, con RANGOS DE PERRO y sin nada del
+// laboratorio. Los valores salen SOLO de la capa de texto de un PDF, copiados
+// como cadena tal cual; NUNCA OCR ni IA (en oct 2026 una lectura de foto cambio
+// resultados). Una foto se escribe a mano mirando el original.
 (() => {
-  ["parsearFilasLab", "datosDeTexto", "leerDocumentoLab", "ocrLab", "leerPDFLab", "plantillaLab"].forEach((f) => {
-    if (typeof sandbox[f] === "function") errores.push("Laboratorio: existe " + f + "(): los resultados no se leen ni se reescriben");
+  const f = (n) => errores.push("Laboratorio: " + n);
+  if (/tesseract/i.test(html)) f("aparece tesseract (OCR) en index.html: los resultados no se leen de imagenes");
+  if (/functions\/v1\/lab-extraer|["']lab-extraer["']/.test(html)) f("index.html llama a lab-extraer (IA): los resultados no se leen con IA");
+  ["paginasDeArchivo", "lineasDeTextoPDF", "agruparRenglonesPDF", "valoresDeTextoLab", "estadoLab", "filasHemograma", "generarHemogramaPDFDoc"].forEach((n) => {
+    if (typeof sandbox[n] !== "function") f("falta " + n);
   });
-  if (/tesseract/i.test(html)) errores.push("Laboratorio: aparece tesseract (OCR) en index.html: los resultados no se leen");
-  ["generarLabPDFDoc", "componerPaginaLab", "paginasDeArchivo"].forEach((f) => {
-    if (typeof sandbox[f] !== "function") errores.push("Laboratorio: falta " + f);
+  if (typeof sandbox.valoresDeTextoLab !== "function") return;
+  // Renglones reales del PDF de Luna (Referencia, 22 dic 2026), como los arma
+  // agruparRenglonesPDF. Cada valor debe salir IDENTICO, como cadena.
+  const lineas = ["Informe de Resultado(s)", "LUNA OVIEDO(CANINO) 26114091906", "Fec. Nac.: 12/10/2026 Edad: 2 MESES Sexo:F",
+    "COLECCIÓN: 22/12/2026 14:08", "HEMOGLOBINA 10.1 9.5 - 13.5 g/dL", "HEMATOCRITO 29.7 29.0 - 41.0 %",
+    "G. ROJOS 4.83 ^ | 3.00 - 4.60 10^6/μL", "VCM 61.5 V | 75.0 - 108.0 fL", "HCM 20.9 V | 25.0 - 35.0 pg",
+    "CHCM 34.0 31.0 - 36.0 g/dL", "RDW-CV 16.0 ^ | 11.0 - 14.5 %", "G. BLANCOS 6.96 6.00 - 17.00 10^3/μL",
+    "RECUENTO DIFERENCIAL:", "NEUTROFILOS 77.90 ^ | 28.00 - 30.00 %", "LINFOCITOS 7.40 V | 59.00 - 63.00 %",
+    "MONOCITOS 14.70 ^ | 0.00 - 9.00 %", "EOSINOFILOS 0.00 0.00 - 7.00 %", "BASOFILOS 0.10 0.00 - 2.00 %",
+    "NORMOBLASTOS 0.80 %", "PLAQUETAS 63 V | 150 - 400 10^3/μL", "MICROCITOSIS LIGERA",
+    "Observaciones: RESULTADOS CHEQUEADOS", "INTERVALOS DE REFERENCIA PARA HUMANOS",
+    // Akira: el diferencial en absoluto
+    "NEUTROFILOS(#) 5.34 1.8 a 8.5 10^3/μL"];
+  const r = sandbox.valoresDeTextoLab(lineas);
+  const esp = { hb: "10.1", hto: "29.7", gr: "4.83", vcm: "61.5", hcm: "20.9", chcm: "34.0", rdw: "16.0", gb: "6.96",
+    neut_pct: "77.90", linf_pct: "7.40", mono_pct: "14.70", eos_pct: "0.00", baso_pct: "0.10", normo: "0.80", plaq: "63",
+    morf_microcitosis: "LIGERA", neut_abs: "5.34" };
+  Object.keys(esp).forEach((k) => {
+    const v = r.valores[k] && r.valores[k].valor;
+    if (v !== esp[k]) f(`del texto del PDF, ${k} salio "${v}" y el PDF dice "${esp[k]}" (los valores se copian tal cual)`);
   });
+  const sobran = Object.keys(r.valores).filter((k) => !(k in esp));
+  if (sobran.length) f("valoresDeTextoLab saco valores que el PDF no tiene como prueba: " + sobran.join(", "));
+  if (r.fecha !== "22/12/2026" || r.especie !== "perro" || !/2 MESES/.test(r.edad)) f("no tomo fecha/especie/edad del encabezado del PDF");
+  // Rango de perro, no el del laboratorio: plaquetas 63 = Bajo; hematocrito 29.7 = Bajo
+  // (el lab, con rango de humano, lo daba normal).
+  const filas = sandbox.filasHemograma({ plaq: "63", hto: "29.7", hb: "15", vcm: "61,5" }, true);
+  const est = {}; filas.forEach((x) => { est[x.clave] = x.estado; });
+  if (est.plaq !== "Bajo" || est.hto !== "Bajo" || est.hb !== "Normal" || est.vcm !== "Bajo") f("estado con rango de perro mal calculado: " + JSON.stringify(est));
+  if (filas.find((x) => x.clave === "vcm").valor !== "61,5") f("filasHemograma cambio el valor escrito (debe salir tal cual)");
+  if (sandbox.filasHemograma({ plaq: "63" }, false)[0].estado !== "") f("sin rangos (no es perro) no debe decir Alto/Bajo");
+  // Nada del laboratorio ni la palabra "referencia" en la hoja.
+  const src = String(sandbox.generarHemogramaPDFDoc) + String(sandbox.LAB_RANGOS_FUENTE || "");
+  if (/referencia|labreferencia/i.test(src)) f("la hoja PetColinas no puede decir \"referencia\" (Victor: nada que diga Referencia)");
 })();
 render("LabResultados", sandbox.LabResultados, { clienteId: "9", cliente: { nombreMascota: "Rocky" } }, null, "Resultados de laboratorio");
 const paginaLab = { url: "data:image/jpeg;base64,AAAA", w: 1000, h: 1400 };
-render("ModalLabPreparar", sandbox.ModalLabPreparar, {
-  paginas: [paginaLab, paginaLab], archivo: { type: "application/pdf" }, ocupado: false, cliente: { nombreMascota: "Rocky" },
-  onCerrar: () => {}, onGuardar: () => {}
+render("ModalHemograma (PDF con texto)", sandbox.ModalHemograma, {
+  paginas: [paginaLab, paginaLab], lectura: { conTexto: true, valores: { hb: { valor: "10.1", linea: "HEMOGLOBINA 10.1" } }, fecha: "22/12/2026", edad: "2 MESES", especie: "perro" },
+  ocupado: false, cliente: { nombreMascota: "Rocky", especie: "Perro" }, onCerrar: () => {}, onGuardar: () => {}
 }, null, "Convertir a formato PetColinas");
-// El texto de la pantalla promete que los resultados no se tocan: que ningun
-// campo de la pantalla pueda ser de resultados. Solo hay laboratorio y fecha.
+render("ModalHemograma (foto)", sandbox.ModalHemograma, {
+  paginas: [paginaLab], lectura: { conTexto: false, valores: {} }, ocupado: false, cliente: { nombreMascota: "Michi", especie: "Gato" },
+  onCerrar: () => {}, onGuardar: () => {}
+}, null, "Escribe cada valor mirando el original");
+// No se genera sin marcar "Compare cada valor": el boton Generar empieza apagado.
 (() => {
   hookIdx = 0; hooks = [];
-  const todos = (n, f, acc = []) => { if (!n || typeof n !== "object") return acc; if (Array.isArray(n)) { n.forEach((x) => todos(x, f, acc)); return acc; } if (f(n)) acc.push(n); [].concat(n.c || []).forEach((c) => todos(c, f, acc)); return acc; };
-  const arbol = sandbox.ModalLabPreparar({ paginas: [paginaLab], archivo: null, ocupado: false, cliente: {}, onCerrar() {}, onGuardar() {} });
-  // Solo controles de PetColinas: fecha, las dos franjas (range) y la casilla de teñir.
-  // Ningun texto libre: nada donde escribir o cambiar un resultado.
-  const campos = todos(arbol, (n) => n.t === "textarea" || n.t === "select" || (n.t === "input" && !(n.p && ["date", "range", "checkbox"].includes(n.p.type))));
-  if (campos.length) errores.push("ModalLabPreparar: hay " + campos.length + " campo(s) de texto: no debe haber donde editar resultados");
-  const txt = JSON.stringify(arbol, (k, v) => (typeof v === "function" ? undefined : v));
-  if (/Laboratorio \(para el pie/.test(txt)) errores.push("ModalLabPreparar: no debe pedirse el nombre del laboratorio");
+  const todos = (n, ff, acc = []) => { if (!n || typeof n !== "object") return acc; if (Array.isArray(n)) { n.forEach((x) => todos(x, ff, acc)); return acc; } if (ff(n)) acc.push(n); [].concat(n.c || []).forEach((c) => todos(c, ff, acc)); return acc; };
+  const arbol = sandbox.ModalHemograma({ paginas: [paginaLab], lectura: { conTexto: true, valores: { hb: { valor: "10.1", linea: "HEMOGLOBINA 10.1" } } }, ocupado: false, cliente: { especie: "Perro" }, onCerrar() {}, onGuardar() {} });
+  const gen = todos(arbol, (n) => n.t === "button" && JSON.stringify(n.c || []).includes("Generar PDF PetColinas"));
+  if (!gen.length || !gen[0].p.disabled) errores.push("ModalHemograma: \"Generar PDF PetColinas\" debe estar apagado hasta marcar que se comparo cada valor");
 })();
 // Desparasitacion: el PRODUCTO manda (que cubre y cuanto dura) y de ahi salen el
 // recordatorio, la fecha y el mensaje de WhatsApp.

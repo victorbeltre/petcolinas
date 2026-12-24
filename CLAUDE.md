@@ -158,31 +158,31 @@ PENDIENTE DE VICTOR en este modulo:
   1 en agosto, 0 en septiembre y 26 en octubre. Ya se esta anotando; sostenerlo.
   El flujo de caja solo puede ser tan cierto como lo que se anote.
 
-## HEMOGRAMAS (M21, oct 2026)
-Evolucion del paciente -> "Resultados de laboratorio" -> "Convertir a formato
-PetColinas". DOS REGLAS DE VICTOR:
-1) LOS RESULTADOS NO SE LEEN, NO SE TRANSCRIBEN Y NO SE TOCAN. El documento del
-   laboratorio (foto, o paginas del PDF dibujadas por pdf.js) se usa como IMAGEN:
-   cada numero son los pixeles del laboratorio. Una primera version leia el
-   documento (IA, luego OCR) y CAMBIO RESULTADOS al probarla con una foto; se
-   elimino. render-check FALLA si reaparece parsearFilasLab, leerDocumentoLab,
-   ocrLab, tesseract, etc. NO volver a leer/transcribir resultados.
-2) NADA DEL LABORATORIO ORIGINAL debe salir (actualizado 16 oct): ni logo, ni
-   nombre, ni direccion, ni firma, ni "informe emitido por". Todo el PDF es de
-   PetColinas (cabecera con logo y colores, paciente y propietario tomados del
-   SISTEMA, marco, pie PetColinas). La app NO pide ni imprime el nombre del lab.
-Como se quita lo del laboratorio (el sistema no lo detecta, porque no lee): dos
-franjas deslizables (quitar X% de arriba / X% de abajo, donde suelen estar logo,
-nombre, direccion, firma y sello), recuadros blancos para lo suelto (marca de
-agua, sello al costado), recorte libre, y "Ver como queda" para revisar la
-pagina final ANTES de generar. Opcional, apagado por defecto: teñir el texto de
-azul marino (un valor que el lab marco en rojo pasaria a azul).
-Se guardan 2 archivos en el bucket privado `laboratorios`: original y PDF ya
-generado (no se regenera). La Edge Function `lab-extraer` (IA) sigue desplegada
-pero huerfana: borrarla del panel. El logo real vive en `logo.png` en la raiz
-del repo (subido el 16 oct 2026, recortado a 313x272 desde el original de 500x500);
-el PDF lo toma de ahi, y la factura impresa tambien lo referenciaba. Si el archivo
-falta, se dibuja "PetColinas" en texto. PENDIENTE: probar con un hemograma real.
+## HEMOGRAMAS (M21, cambiado el 24 dic 2026)
+Evolucion del paciente -> "Resultados de laboratorio" -> "Convertir a formato PetColinas".
+REGLA NUEVA DE VICTOR (24 dic 2026, reemplaza la de oct): "como el cliente no maneja tan bien esa
+informacion", la hoja que se entrega va SIEMPRE 100% PetColinas (logo, colores, paciente y dueño del
+SISTEMA) y con RANGOS DE PERRO, no los del laboratorio (Referencia imprime rangos de HUMANO: el PDF de
+Luna Oviedo decia "INTERVALOS DE REFERENCIA PARA HUMANOS"). NADA del laboratorio sale: ni nombre, ni
+logo, ni sus rangos, ni sus notas, ni la palabra "referencia" (render-check lo vigila).
+Como se evita cambiar un valor (en oct 2026 una lectura por IA/OCR de una FOTO cambio resultados):
+- De un PDF solo se usa su CAPA DE TEXTO (`lineasDeTextoPDF` -> `agruparRenglonesPDF` ->
+  `valoresDeTextoLab`): cada numero se copia como CADENA, tal cual ("0.10" sigue "0.10").
+- NUNCA OCR ni IA. Foto o PDF escaneado = sin texto = el personal escribe los valores.
+- `ModalHemograma` muestra el original al lado de cada valor, con el renglon del PDF de donde salio
+  ("Cambiado a mano" si alguien lo edita). "Generar" queda apagado hasta marcar "Compare cada valor".
+- render-check falla si vuelve tesseract, si se llama a `lab-extraer` (IA) o si un valor deja de
+  copiarse tal cual (prueba con los renglones reales del PDF de Luna).
+Rangos (`LAB_ANALITOS`, perro adulto): Manual Merck de Veterinaria; RDW (Merck no lo trae) de
+Cornell 10.6-14.3. Hb 11.9-18.9, Hto 35-57, GR 4.95-7.87, VCM 66-77, HCM 21-26.2, CHCM 32-36.3,
+GB 5-14.1, Neut 58-85% / 2.9-12, Bandas 0-3% / 0-0.45, Linf 8-21% / 0.4-2.9, Mono 2-10% / 0.1-1.4,
+Eos 0-9% / 0-1.3, Baso 0-1% / 0-0.14, Plaq 211-621. Menor de 6 meses: nota de cachorro (serie roja
+mas baja). GATOS u otra especie: NO hay rangos cargados (lo decide Victor); la hoja sale sin rango y
+lo dice. El % o absoluto del diferencial se decide por el renglon ("(#)" o 10^3 = absoluto).
+Se guardan 2 archivos en el bucket privado `laboratorios`: original y PDF ya generado; la fila de
+`pc_lab_resultados` guarda en `datos` los valores, su estado y de donde salieron (texto_pdf o
+escrito_a_mano). Los hemogramas viejos (formato imagen) siguen abriendose igual. La Edge Function
+`lab-extraer` (IA) sigue desplegada pero huerfana: borrarla del panel. Logo: `logo.png` en la raiz.
 
 ## DESPARASITACION: RECORDATORIOS POR PRODUCTO (oct 2026)
 Seguimientos -> "Programar desparasitacion", y al vender un desparasitante la app

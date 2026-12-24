@@ -16712,28 +16712,30 @@ function imprimirReceta(h, cliente) {
   setTimeout(() => win.print(), 400);
 }
 // ─────────────────────────────────────────────────────────────────────────────
-// RESULTADOS DE LABORATORIO (hemograma) · M21
+// RESULTADOS DE LABORATORIO (hemograma) · M21, cambiado el 24 dic 2026
 //
-// REGLA DE ORO: los resultados NO se leen, NO se transcriben y NO se tocan. El
-// documento del laboratorio (la foto, o las paginas del PDF) se usa como IMAGEN
-// y se le pone alrededor la marca de PetColinas. Cada numero queda exactamente
-// como lo imprimio el laboratorio, porque son sus mismos pixeles.
+// REGLA DE VICTOR (24 dic 2026, cambia la de oct): el hemograma que se entrega
+// al cliente sale en una hoja 100% PetColinas (logo, colores, paciente y dueño
+// tomados del SISTEMA) y con RANGOS DE PERRO, no los del laboratorio (Referencia
+// imprime rangos de humano). NADA del laboratorio original sale en la hoja: ni su
+// nombre, ni su logo, ni sus rangos, ni sus notas.
 //
-// Una primera version leia el documento (OCR / texto del PDF) y reescribia los
-// valores: al probarla con una foto cambio resultados. Se elimino por completo.
-//
-// Lo unico que se hace sobre la imagen: recortar el fondo, CUBRIR el logo del
-// laboratorio con un recuadro, y (opcional) teñir el texto de azul marino. El
-// resto del documento — nombre del laboratorio, direccion, firma, notas — se
-// conserva tal cual.
+// Como se cuida que ningun valor cambie (en oct 2026 una lectura por OCR/IA de
+// una FOTO cambio resultados y se elimino):
+//  - De un PDF solo se usa su CAPA DE TEXTO (pdf.js getTextContent). Cada numero
+//    se copia como cadena, tal cual, sin redondear ni convertir.
+//  - NUNCA OCR ni IA. Una foto o un PDF escaneado (sin texto) no se lee: el
+//    personal escribe los valores mirando el original.
+//  - Cada valor se muestra al lado del documento original, con el renglon del PDF
+//    del que salio, y hay que marcar "Compare cada valor" antes de generar.
 // ─────────────────────────────────────────────────────────────────────────────
 const LAB_COLORES = {
   naranja: [240, 138, 28], marino: [18, 31, 56], turquesa: [42, 163, 184],
   gris: [90, 100, 114], claro: [244, 247, 249]
 };
 
-// jsPDF con fuentes estandar solo dibuja Latin-1: lo demas sale como basura. Solo
-// se usa para los textos de PetColinas (cabecera y pie), nunca para resultados.
+// jsPDF con fuentes estandar solo dibuja Latin-1: lo demas sale como basura.
+// Se usa para todo texto de la hoja PetColinas (los valores son numeros: no cambian).
 const latinPDF = (t) => sinEmoji(String(t == null ? "" : t))
   .replace(/[–—]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
   .replace(/[^\x00-\xFF]/g, "?");
@@ -16772,7 +16774,7 @@ function cargarPdfjsLab() {
 const cargarImagenLab = (url) => new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => no(new Error("No se pudo abrir la imagen")); im.src = url; });
 
 // El documento como una lista de imagenes (una por pagina). Para un PDF se dibuja
-// cada pagina tal como se ve; para una foto, la foto. No se lee ni un caracter.
+// cada pagina tal como se ve; para una foto, la foto. Es solo para COMPARAR en pantalla.
 async function paginasDeArchivo(file) {
   const out = [];
   if (file.type === "application/pdf") {
@@ -16801,41 +16803,198 @@ async function paginasDeArchivo(file) {
   return out;
 }
 
-// Lo unico que se le hace a una pagina: recortar, cubrir recuadros con blanco y,
-// si se pide, teñir. `ed.crop` y `ed.cubrir` van en fracciones (0 a 1) de la
-// pagina completa, asi no dependen del tamaño en pantalla.
-async function componerPaginaLab(pag, ed, tenir) {
-  const im = await cargarImagenLab(pag.url);
-  const c = (ed && ed.crop) || { x: 0, y: 0, w: 1, h: 1 };
-  const sx = Math.round(c.x * im.width), sy = Math.round(c.y * im.height);
-  const sw = Math.max(1, Math.round(c.w * im.width)), sh = Math.max(1, Math.round(c.h * im.height));
-  const cv = document.createElement("canvas"); cv.width = sw; cv.height = sh;
-  const cx = cv.getContext("2d");
-  cx.drawImage(im, sx, sy, sw, sh, 0, 0, sw, sh);
-  if (tenir) {
-    // Duotono: negro -> azul marino, blanco -> blanco. Cada pixel conserva su
-    // luminosidad, asi que los trazos (los numeros) no cambian de forma.
-    const d = cx.getImageData(0, 0, sw, sh), p = d.data, K = LAB_COLORES.marino;
-    for (let i = 0; i < p.length; i += 4) {
-      const t = (0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]) / 255;
-      p[i] = K[0] + (255 - K[0]) * t; p[i + 1] = K[1] + (255 - K[1]) * t; p[i + 2] = K[2] + (255 - K[2]) * t;
-    }
-    cx.putImageData(d, 0, 0);
-  }
-  cx.fillStyle = "#ffffff";
-  ((ed && ed.cubrir) || []).forEach((r) => {
-    cx.fillRect(Math.round(r.x * im.width) - sx, Math.round(r.y * im.height) - sy, Math.round(r.w * im.width), Math.round(r.h * im.height));
+// Rangos normales de PERRO adulto. Fuente: Manual Merck de Veterinaria (tabla de
+// hemograma); el RDW no esta en Merck y sale de la Universidad de Cornell. Para
+// otras especies no hay rangos cargados (Victor decide cuales): la hoja sale sin
+// rango y lo dice.
+const LAB_RANGOS_FUENTE = "Manual Merck de Veterinaria (RDW: Universidad de Cornell)";
+const LAB_ANALITOS = [
+  { clave: "hb", nombre: "Hemoglobina", grupo: "Serie roja", unidad: "g/dL", perro: [11.9, 18.9], alias: [/^HEMOGLOBINA\b/, /^HGB\b/, /^HB\b/] },
+  { clave: "hto", nombre: "Hematocrito", grupo: "Serie roja", unidad: "%", perro: [35, 57], alias: [/^HEMATOCRITO\b/, /^HCT\b/, /^HTO\b/, /^PCV\b/] },
+  { clave: "gr", nombre: "Glóbulos rojos", grupo: "Serie roja", unidad: "x10^6/µL", perro: [4.95, 7.87], alias: [/^G\.?\s*ROJOS\b/, /^GLOBULOS ROJOS\b/, /^ERITROCITOS\b/, /^HEMATIES\b/, /^RBC\b/] },
+  { clave: "vcm", nombre: "VCM", grupo: "Serie roja", unidad: "fL", perro: [66, 77], alias: [/^VCM\b/, /^MCV\b/] },
+  { clave: "hcm", nombre: "HCM", grupo: "Serie roja", unidad: "pg", perro: [21.0, 26.2], alias: [/^HCM\b/, /^MCH\b/] },
+  { clave: "chcm", nombre: "CHCM", grupo: "Serie roja", unidad: "g/dL", perro: [32.0, 36.3], alias: [/^CHCM\b/, /^MCHC\b/] },
+  { clave: "rdw", nombre: "RDW", grupo: "Serie roja", unidad: "%", perro: [10.6, 14.3], alias: [/^RDW\b/] },
+  { clave: "gb", nombre: "Glóbulos blancos", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [5.0, 14.1], alias: [/^G\.?\s*BLANCOS\b/, /^GLOBULOS BLANCOS\b/, /^LEUCOCITOS\b/, /^WBC\b/] },
+  { clave: "neut_pct", dif: "neut", modo: "pct", nombre: "Neutrófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [58, 85] },
+  { clave: "neut_abs", dif: "neut", modo: "abs", nombre: "Neutrófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [2.9, 12.0] },
+  { clave: "band_pct", dif: "band", modo: "pct", nombre: "Bandas (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 3] },
+  { clave: "band_abs", dif: "band", modo: "abs", nombre: "Bandas (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 0.45] },
+  { clave: "linf_pct", dif: "linf", modo: "pct", nombre: "Linfocitos (%)", grupo: "Serie blanca", unidad: "%", perro: [8, 21] },
+  { clave: "linf_abs", dif: "linf", modo: "abs", nombre: "Linfocitos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0.4, 2.9] },
+  { clave: "mono_pct", dif: "mono", modo: "pct", nombre: "Monocitos (%)", grupo: "Serie blanca", unidad: "%", perro: [2, 10] },
+  { clave: "mono_abs", dif: "mono", modo: "abs", nombre: "Monocitos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0.1, 1.4] },
+  { clave: "eos_pct", dif: "eos", modo: "pct", nombre: "Eosinófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 9] },
+  { clave: "eos_abs", dif: "eos", modo: "abs", nombre: "Eosinófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 1.3] },
+  { clave: "baso_pct", dif: "baso", modo: "pct", nombre: "Basófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 1] },
+  { clave: "baso_abs", dif: "baso", modo: "abs", nombre: "Basófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 0.14] },
+  { clave: "normo", nombre: "Normoblastos", grupo: "Serie blanca", unidad: "%", perro: null, alias: [/^NORMOBLASTOS\b/, /^ERITROBLASTOS\b/] },
+  { clave: "plaq", nombre: "Plaquetas", grupo: "Plaquetas", unidad: "x10^3/µL", perro: [211, 621], alias: [/^PLAQUETAS\b/, /^PLT\b/, /^TROMBOCITOS\b/] }
+];
+// Las familias del diferencial: el mismo nombre viene en % o en absoluto.
+const LAB_DIFERENCIAL = {
+  neut: [/^NEUTROFILOS\b/, /^SEGMENTADOS\b/, /^NEU\b/],
+  band: [/^BANDAS\b/, /^ABASTONADOS\b/, /^CAYADOS\b/],
+  linf: [/^LINFOCITOS\b/, /^LYM\b/],
+  mono: [/^MONOCITOS\b/, /^MON\b/],
+  eos: [/^EOSINOFILOS\b/, /^EOS\b/],
+  baso: [/^BASOFILOS\b/, /^BAS\b/]
+};
+// Morfologia de los globulos rojos (resultado en palabras: Ligera, Escasos...).
+const LAB_MORFOLOGIA = ["MICROCITOSIS", "MACROCITOSIS", "ANISOCITOSIS", "POIQUILOCITOSIS", "POLICROMASIA",
+  "HIPOCROMIA", "DIANOCITOS", "ESTOMATOCITOS", "ESQUISTOCITOS", "ACANTOCITOS", "EQUINOCITOS", "ESFEROCITOS",
+  "OVALOCITOS", "ELIPTOCITOS", "MACROPLAQUETAS", "AGREGADOS PLAQUETARIOS"];
+
+function normLab(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\s+/g, " ").trim(); }
+
+// Renglones del texto de una pagina de PDF: pdf.js da pedazos con su posicion;
+// se juntan los que estan a la misma altura y se ordenan de izquierda a derecha.
+// Solo se juntan cadenas: no se cambia ni un caracter.
+function agruparRenglonesPDF(items) {
+  const xs = (items || []).filter((it) => it && typeof it.str === "string" && it.str.trim())
+    .map((it) => ({ s: it.str, x: it.transform[4], y: it.transform[5] }))
+    .sort((a, b) => b.y - a.y || a.x - b.x);
+  const filas = [];
+  xs.forEach((it) => {
+    const f = filas.find((r) => Math.abs(r.y - it.y) <= 2.5);
+    if (f) f.items.push(it); else filas.push({ y: it.y, items: [it] });
   });
-  return { url: cv.toDataURL("image/jpeg", 0.93), w: sw, h: sh };
+  return filas.sort((a, b) => b.y - a.y)
+    .map((f) => f.items.sort((a, b) => a.x - b.x).map((i) => i.s.trim()).join(" ").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
 }
 
-// El PDF PetColinas: cabecera con logo y colores, datos del PACIENTE tomados del
-// sistema (no del documento), la pagina del laboratorio tal cual, y un pie que
-// dice de quien es el informe.
-function generarLabPDFDoc(paginas, meta, logo) {
+// El texto de un PDF, renglon por renglon. Una foto, o un PDF escaneado, no tiene
+// texto: devuelve [] y el personal escribe los valores. NUNCA se hace OCR.
+async function lineasDeTextoPDF(file) {
+  if (!file || file.type !== "application/pdf") return [];
+  const pdfjs = await cargarPdfjsLab();
+  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const out = [];
+  for (let n = 1; n <= Math.min(pdf.numPages, LAB_MAX_PAGINAS); n++) {
+    const tc = await (await pdf.getPage(n)).getTextContent();
+    agruparRenglonesPDF(tc.items).forEach((l) => out.push(l));
+  }
+  return out;
+}
+
+// Pasa los renglones del PDF a valores del hemograma. Cada valor es la CADENA
+// del PDF tal cual (el primer numero despues del nombre de la prueba) y guarda el
+// renglon de donde salio, para que el personal lo compare. Solo lo que el PDF trae.
+function valoresDeTextoLab(lineas) {
+  const L = (lineas || []).map((raw) => ({ raw: String(raw), n: normLab(raw) }));
+  const valores = {};
+  const esRotulo = (n) => LAB_ANALITOS.some((a) => (a.alias || []).some((r) => r.test(n))) ||
+    Object.values(LAB_DIFERENCIAL).some((rs) => rs.some((r) => r.test(n))) || LAB_MORFOLOGIA.some((m) => n.startsWith(m));
+  const numeroTras = (resto) => { const m = resto.match(/(?:^|[\s(:])(\d+(?:[.,]\d+)?)(?![\d.,]*[A-Z])/); return m ? m[1] : ""; };
+  L.forEach((ln, i) => {
+    // Dos o mas rotulos en un mismo renglon (dos columnas): no se adivina.
+    let def = null, m = null;
+    for (const a of LAB_ANALITOS) {
+      if (!a.alias) continue;
+      for (const r of a.alias) { const x = ln.n.match(r); if (x) { def = a; m = x; break; } }
+      if (def) break;
+    }
+    if (!def) {
+      for (const [fam, rs] of Object.entries(LAB_DIFERENCIAL)) {
+        const r = rs.find((q) => q.test(ln.n)); if (!r) continue;
+        m = ln.n.match(r);
+        const resto = ln.n.slice(m[0].length);
+        const sig = L[i + 1] && !esRotulo(L[i + 1].n) ? L[i + 1].n : "";
+        let modo;
+        if (/^\s*\(?\s*#|^\s*\(?\s*ABS/.test(resto)) modo = "abs";
+        else if (/^\s*\(\s*%/.test(resto)) modo = "pct";
+        else if (/10\s*\^\s*[39]|10E[39]|\/\s*[µU]L|\/MM3|X\s*10/.test(resto + " " + sig)) modo = "abs";
+        else modo = "pct";
+        def = LAB_ANALITOS.find((a) => a.dif === fam && a.modo === modo);
+        break;
+      }
+    }
+    if (def && m) {
+      if (valores[def.clave]) return;
+      const v = numeroTras(ln.n.slice(m[0].length));
+      if (v) valores[def.clave] = { valor: v, linea: ln.raw };
+      return;
+    }
+    const morf = LAB_MORFOLOGIA.find((w) => ln.n === w || ln.n.startsWith(w + " "));
+    if (morf) {
+      const clave = "morf_" + morf.toLowerCase().replace(/\s+/g, "_");
+      if (valores[clave]) return;
+      const palabras = ln.raw.trim().split(/\s+/), nw = morf.split(" ").length;
+      const v = palabras.slice(nw).join(" ").trim();
+      if (v) valores[clave] = { valor: v, linea: ln.raw, morfologia: morf, texto: true };
+    }
+  });
+  const todo = L.map((x) => x.n).join("\n");
+  const fm = todo.match(/COLECCION:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/) || todo.match(/FECHA DE (?:TOMA|MUESTRA|RECOLECCION):?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  const em = todo.match(/EDAD:?\s*(\d+\s*(?:DIAS?|SEMANAS?|MES(?:ES)?|ANOS?))/);
+  const nm = todo.match(/NAC\.?:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  const especie = /\(CANINO\)|ESPECIE:?\s*CANIN|\bCANINO\b|\bPERRO\b/.test(todo) ? "perro" : (/\(FELINO\)|\bFELINO\b|\bGATO\b/.test(todo) ? "gato" : "");
+  return { valores, fecha: fm ? fm[1] : "", edad: em ? em[1] : "", nacimiento: nm ? nm[1] : "", especie };
+}
+
+// dd/mm/aaaa -> aaaa-mm-dd (para el campo de fecha); vacio si no se entiende.
+function fechaISODeLab(t) { const m = String(t || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0") : ""; }
+function fechaDMYLab(iso) { const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + "/" + m[2] + "/" + m[1] : String(iso || ""); }
+
+// Alto / Bajo / Normal contra el rango de perro. Sin rango o sin numero: "".
+function estadoLab(valor, rango) {
+  if (!rango) return "";
+  const v = parseFloat(String(valor == null ? "" : valor).replace(",", "."));
+  if (!isFinite(v)) return "";
+  if (v < rango[0]) return "Bajo";
+  if (v > rango[1]) return "Alto";
+  return "Normal";
+}
+function rangoTextoLab(r) { return r ? String(r[0]) + " - " + String(r[1]) : ""; }
+
+// Meses de edad desde "2 meses", "3 años", "Menos de 1 mes"... (null si no se sabe).
+function mesesDeEdadLab(edad) {
+  const t = normLab(edad);
+  if (!t) return null;
+  if (/MENOS DE 1 MES/.test(t)) return 0;
+  let meses = 0, hay = false;
+  const a = t.match(/(\d+)\s*ANOS?/); if (a) { meses += 12 * +a[1]; hay = true; }
+  const m = t.match(/(\d+)\s*MES(?:ES)?/); if (m) { meses += +m[1]; hay = true; }
+  const s = t.match(/(\d+)\s*SEMANAS?/); if (s) { meses += +s[1] / 4.35; hay = true; }
+  const d = t.match(/(\d+)\s*DIAS?/); if (d) { meses += +d[1] / 30.4; hay = true; }
+  return hay ? meses : null;
+}
+function esPerroLab(especieCliente, especieDoc) {
+  const e = normLab(especieCliente);
+  if (e) return /PERR|CANIN/.test(e);
+  return especieDoc === "perro";
+}
+
+// Las filas que salen en la hoja, en el orden del hemograma: solo las que tienen
+// valor. `valores` = { clave: "cadena" }.
+function filasHemograma(valores, conRangos) {
+  const out = [];
+  LAB_ANALITOS.forEach((a) => {
+    const v = String((valores && valores[a.clave]) || "").trim();
+    if (!v) return;
+    const rango = conRangos ? a.perro : null;
+    out.push({ clave: a.clave, nombre: a.nombre, grupo: a.grupo, valor: v, unidad: a.unidad, rango, estado: estadoLab(v, rango) });
+  });
+  Object.keys(valores || {}).filter((k) => k.startsWith("morf_")).forEach((k) => {
+    const v = String(valores[k] || "").trim();
+    if (!v) return;
+    const nom = k.slice(5).replace(/_/g, " ");
+    out.push({ clave: k, nombre: nom.charAt(0).toUpperCase() + nom.slice(1), grupo: "Morfología de los glóbulos rojos", valor: v, unidad: "", rango: null, estado: "", texto: true });
+  });
+  return out;
+}
+
+// La hoja PetColinas del hemograma: cabecera con logo y colores, paciente y dueño
+// del SISTEMA, tabla con el rango de perro y Alto/Bajo/Normal, y pie PetColinas.
+// Nada del laboratorio: ni su nombre, ni su logo, ni sus rangos, ni sus notas.
+function generarHemogramaPDFDoc(filas, meta, logo) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-  const K = LAB_COLORES, W = 210, M = 12, TOPE = 52, BASE = 278;
+  const K = LAB_COLORES, W = 210, M = 12;
+  const COLOR = { Alto: [192, 57, 43], Bajo: [26, 79, 160], Normal: [26, 107, 58] };
+  const X = { prueba: M + 3, resultado: 88, estado: 114, rango: 138, unidad: 170 };
   const cabecera = () => {
     doc.setFillColor(...K.marino); doc.rect(0, 0, W, 34, "F");
     doc.setFillColor(...K.naranja); doc.rect(0, 34, W, 2.2, "F");
@@ -16849,38 +17008,78 @@ function generarLabPDFDoc(paginas, meta, logo) {
       doc.setTextColor(...K.naranja); doc.text("Pet", M, 17);
       const wPet = doc.getTextWidth("Pet");
       doc.setTextColor(255, 255, 255); doc.text("Colinas", M + wPet, 17);
-      doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(200, 215, 230);
-      doc.text("Veterinaria · Plaza Las Colinas, Santo Domingo Oeste", M, 24);
-      doc.text("Tel: 809-752-6806 · petcolinasrd@gmail.com", M, 29);
     }
     doc.setTextColor(255, 255, 255); doc.setFont("helvetica", "bold"); doc.setFontSize(15);
     doc.text("RESULTADOS DE HEMOGRAMA", W - M, 15, { align: "right" });
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(200, 215, 230);
-    doc.text(latinPDF("Fecha: " + (meta.fecha || "")), W - M, 22, { align: "right" });
+    doc.text(latinPDF("Fecha de la muestra: " + fechaDMYLab(meta.fecha)), W - M, 22, { align: "right" });
   };
-  const franja = () => {
-    doc.setFillColor(...K.claro); doc.rect(M, 41, W - 2 * M, 8, "F");
-    doc.setFillColor(...K.naranja); doc.rect(M, 41, 1.6, 8, "F");
-    doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...K.marino);
-    const partes = ["Paciente: " + (meta.paciente || "-"), meta.propietario ? "Propietario: " + meta.propietario : ""].filter(Boolean).join("   \u00B7   ");
-    doc.text(latinPDF(partes), M + 5, 46.2);
+  const paciente = () => {
+    doc.setFillColor(...K.claro); doc.rect(M, 41, W - 2 * M, 14, "F");
+    doc.setFillColor(...K.naranja); doc.rect(M, 41, 1.6, 14, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...K.marino);
+    doc.text(latinPDF(["Paciente: " + (meta.paciente || "-"), meta.propietario ? "Propietario: " + meta.propietario : ""].filter(Boolean).join("   \u00B7   ")), M + 5, 46.5);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
+    const datos = [meta.especie ? "Especie: " + meta.especie : "", meta.sexo ? "Sexo: " + meta.sexo : "", meta.edad ? "Edad: " + meta.edad : "",
+      meta.nacimiento ? "Fecha de nacimiento: " + meta.nacimiento : ""].filter(Boolean).join("  \u00B7  ");
+    if (datos) doc.text(latinPDF(datos), M + 5, 52);
   };
-  paginas.forEach((pg, i) => {
-    if (i > 0) doc.addPage();
-    cabecera(); franja();
-    const maxW = W - 2 * M, maxH = BASE - TOPE;
-    const k = Math.min(maxW / pg.w, maxH / pg.h), w = pg.w * k, h = pg.h * k, x = (W - w) / 2;
-    doc.addImage(pg.url, "JPEG", x, TOPE, w, h);
-    doc.setDrawColor(...K.turquesa); doc.setLineWidth(0.5); doc.rect(x, TOPE, w, h);
+  const encabezadoTabla = (y) => {
+    doc.setFillColor(...K.marino); doc.rect(M, y, W - 2 * M, 7, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(255, 255, 255);
+    doc.text("PRUEBA", X.prueba, y + 4.8); doc.text("RESULTADO", X.resultado, y + 4.8); doc.text("ESTADO", X.estado, y + 4.8);
+    doc.text(meta.conRangos ? "RANGO PERRO" : "RANGO", X.rango, y + 4.8); doc.text("UNIDADES", X.unidad, y + 4.8);
+    return y + 7;
+  };
+  const nuevaPagina = () => { doc.addPage(); cabecera(); paciente(); return encabezadoTabla(60); };
+  cabecera(); paciente();
+  let y = encabezadoTabla(60), grupo = null, par = false;
+  (filas || []).forEach((f) => {
+    if (f.grupo !== grupo) {
+      if (y > 262) y = nuevaPagina();
+      grupo = f.grupo; par = false;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(...K.turquesa);
+      doc.text(latinPDF(grupo), X.prueba, y + 5); y += 7;
+    }
+    if (y > 268) y = nuevaPagina();
+    if (par) { doc.setFillColor(248, 250, 251); doc.rect(M, y, W - 2 * M, 6, "F"); }
+    par = !par;
+    const fuera = f.estado === "Alto" || f.estado === "Bajo";
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...K.marino);
+    doc.text(latinPDF(f.nombre), X.prueba, y + 4.2);
+    doc.setFont("helvetica", fuera ? "bold" : "normal");
+    if (fuera) doc.setTextColor(...COLOR[f.estado]);
+    doc.text(latinPDF(f.valor), X.resultado, y + 4.2);
+    if (f.estado) {
+      doc.setFont("helvetica", "bold"); doc.setTextColor(...COLOR[f.estado]);
+      doc.text(f.estado, X.estado, y + 4.2);
+    }
+    doc.setFont("helvetica", "normal"); doc.setTextColor(...K.gris);
+    if (f.rango) doc.text(latinPDF(rangoTextoLab(f.rango)), X.rango, y + 4.2);
+    if (f.unidad) doc.text(latinPDF(f.unidad), X.unidad, y + 4.2);
+    y += 6;
   });
+  if (meta.observaciones) {
+    if (y > 250) y = nuevaPagina();
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(...K.turquesa);
+    doc.text("Observaciones", X.prueba, y + 6); y += 8;
+    doc.setFont("helvetica", "normal"); doc.setTextColor(...K.marino);
+    doc.splitTextToSize(latinPDF(meta.observaciones), W - 2 * M - 6).forEach((l) => { if (y > 272) y = nuevaPagina(); doc.text(l, X.prueba, y + 3.5); y += 4.5; });
+  }
+  const notas = [];
+  if (meta.conRangos) notas.push("Rangos normales para perros adultos (fuente: " + LAB_RANGOS_FUENTE + "). Los resultados deben ser interpretados por el m\u00E9dico veterinario de PetColinas junto con el examen cl\u00EDnico.");
+  else notas.push("Esta hoja no muestra rangos normales: PetColinas a\u00FAn no tiene rangos cargados para esta especie. Los resultados deben ser interpretados por el m\u00E9dico veterinario de PetColinas.");
+  if (meta.cachorro) notas.push("Paciente cachorro: en perros menores de 6 meses es normal que los gl\u00F3bulos rojos, la hemoglobina y el hematocrito salgan m\u00E1s bajos que en un adulto.");
+  y += 4;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(...K.gris);
+  notas.forEach((n) => doc.splitTextToSize(latinPDF(n), W - 2 * M - 4).forEach((l) => { if (y > 278) y = nuevaPagina(); doc.text(l, X.prueba, y); y += 3.8; }));
   const total = doc.getNumberOfPages();
   for (let p = 1; p <= total; p++) {
     doc.setPage(p);
     doc.setDrawColor(...K.turquesa); doc.setLineWidth(0.4); doc.line(M, 284, W - M, 284);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(...K.gris);
-    // Todo el documento es de PetColinas: ninguna referencia al laboratorio original.
-    doc.text("PetColinas · Plaza Las Colinas, Santo Domingo Oeste · Tel: 809-752-6806 · petcolinasrd@gmail.com", M, 288);
-    doc.text("Pág. " + p + " de " + total, W - M, 288, { align: "right" });
+    doc.text("PetColinas \u00B7 Plaza Las Colinas, Santo Domingo Oeste \u00B7 Tel: 809-752-6806 \u00B7 petcolinasrd@gmail.com", M, 288);
+    doc.text("P\u00E1g. " + p + " de " + total, W - M, 288, { align: "right" });
   }
   return doc;
 }
@@ -16893,6 +17092,7 @@ function LabResultados({ clienteId, cliente }) {
   const [archivo, setArchivo] = React.useState(null);
   const [leyendo, setLeyendo] = React.useState(false);
   const [paginas, setPaginas] = React.useState(null);
+  const [lectura, setLectura] = React.useState(null);
   const [error, setError] = React.useState("");
   const [guardando, setGuardando] = React.useState(false);
   const [abierto, setAbierto] = React.useState(false);
@@ -16913,20 +17113,28 @@ function LabResultados({ clienteId, cliente }) {
     try {
       const pg = await paginasDeArchivo(archivo);
       if (!pg.length) throw new Error("El documento no tiene páginas");
-      setPaginas(pg);
+      let lec = { valores: {}, fecha: "", edad: "", nacimiento: "", especie: "", conTexto: false };
+      try {
+        const lineas = await lineasDeTextoPDF(archivo);
+        if (lineas.length) { lec = { ...valoresDeTextoLab(lineas), conTexto: true }; }
+      } catch (e) { /* sin texto: se escribe a mano */ }
+      setLectura(lec); setPaginas(pg);
     } catch (e) { setError("No se pudo abrir el documento: " + e.message); }
     setLeyendo(false);
   }
 
-  async function guardar({ ediciones, tenir, fecha }) {
+  async function guardar({ valores, fecha, edad, observaciones, conRangos, cachorro }) {
     setGuardando(true);
     try {
-      const comp = [];
-      for (let i = 0; i < paginas.length; i++) comp.push(await componerPaginaLab(paginas[i], ediciones[i], tenir));
+      const filas = filasHemograma(valores, conRangos);
+      if (!filas.length) throw new Error("No hay ningún valor escrito");
       const logo = await cargarLogoPC();
-      const doc = generarLabPDFDoc(comp, {
-        fecha, paciente: (cliente && (cliente.nombreMascota || cliente.nombre)) || "",
-        propietario: (cliente && (cliente.nombrePropietario || cliente.dueno)) || ""
+      const nombre = (cliente && (cliente.nombreMascota || cliente.nombre)) || "";
+      const doc = generarHemogramaPDFDoc(filas, {
+        fecha, paciente: nombre, propietario: (cliente && (cliente.nombrePropietario || cliente.dueno)) || "",
+        especie: (cliente && cliente.especie) || (conRangos ? "Perro" : ""), sexo: (cliente && cliente.sexo) || "",
+        edad, nacimiento: (cliente && cliente.fechaNacimiento) ? fechaDMYLab(cliente.fechaNacimiento) : (lectura && lectura.nacimiento) || "",
+        conRangos, cachorro, observaciones
       }, logo);
       const pdfBlob = doc.output("blob");
 
@@ -16942,14 +17150,18 @@ function LabResultados({ clienteId, cliente }) {
       await subir(base + "_original." + ext, archivo, archivo.type);
       await subir(base + "_petcolinas.pdf", pdfBlob, "application/pdf");
       const fila = { id, clienteid: String(clienteId), fecha, tipo: "hemograma", laboratorio: "",
-        datos: { paginas: comp.length, tenido: !!tenir, logo_cubierto: ediciones.some((e) => e && (e.cubrir || []).length > 0), recortado: ediciones.some((e) => e && e.crop) },
+        datos: { formato: "tabla_petcolinas", origen: lectura && lectura.conTexto ? "texto_pdf" : "escrito_a_mano",
+          rangos: conRangos ? "perro: " + LAB_RANGOS_FUENTE : "sin rangos", edad, cachorro: !!cachorro,
+          fuera_de_rango: filas.filter((f) => f.estado === "Alto" || f.estado === "Bajo").length,
+          valores: filas.map((f) => ({ clave: f.clave, nombre: f.nombre, valor: f.valor, unidad: f.unidad, estado: f.estado })),
+          observaciones: observaciones || "", confirmado: true },
         original_path: base + "_original." + ext, original_mime: archivo.type,
         pdf_path: base + "_petcolinas.pdf", verificado_por: usuarioActual() };
       const r = await supaFetch("pc_lab_resultados", "POST", [fila]);
       if (r && r.error) throw new Error(JSON.stringify(r.error));
       avisar("Hemograma guardado en la historia.", "ok");
-      doc.save("Hemograma_" + latinPDF((cliente && (cliente.nombreMascota || cliente.nombre)) || "paciente").replace(/[^A-Za-z0-9]+/g, "_") + "_" + fecha + ".pdf");
-      setPaginas(null); setArchivo(null); setAbierto(true); cargar();
+      doc.save("Hemograma_" + latinPDF(nombre || "paciente").replace(/[^A-Za-z0-9]+/g, "_") + "_" + fecha + ".pdf");
+      setPaginas(null); setLectura(null); setArchivo(null); setAbierto(true); cargar();
     } catch (e) { avisar("No se pudo guardar: " + e.message, "error"); }
     setGuardando(false);
   }
@@ -16981,7 +17193,7 @@ function LabResultados({ clienteId, cliente }) {
         archivo && E("button", { onClick: preparar, disabled: leyendo, style: btn("#f08a1c", "#fff") },
           leyendo ? "Abriendo…" : "✨ Convertir a formato PetColinas")),
       E("div", { style: { fontSize: 11.5, color: "#5a6472", marginBottom: 10, lineHeight: 1.5 } },
-        "Los resultados NO se leen ni se reescriben: se usa la misma imagen del documento, sin nada del laboratorio original (le quitas el logo y sus datos) y con la marca de PetColinas."),
+        "Sale una hoja de PetColinas con rangos de perro, sin nada del laboratorio. Del PDF se copian los valores tal cual vienen en su texto; de una foto se escriben a mano. Siempre se comparan con el original antes de guardar."),
       error && E("div", { style: { background: "#fdeaea", border: "1.5px solid #c0392b", color: "#c0392b", borderRadius: 9,
         padding: "10px 12px", fontSize: 12.5, fontWeight: 600, marginBottom: 10 } }, error),
       cargando ? null : lista.length === 0
@@ -16990,137 +17202,101 @@ function LabResultados({ clienteId, cliente }) {
             gap: 8, flexWrap: "wrap", background: "#fff", border: "1px solid #e0e4e8", borderRadius: 9, padding: "9px 12px", marginBottom: 7 } },
             E("div", null,
               E("div", { style: { fontWeight: 700, fontSize: 13 } }, "Hemograma · " + (r.fecha || "sin fecha")),
-              E("div", { style: { fontSize: 11.5, color: "#5a6472" } },
-                (r.datos && r.datos.paginas ? r.datos.paginas + " pág." : "") + (r.datos && r.datos.logo_cubierto ? " · logo cubierto" : ""))),
+              E("div", { style: { fontSize: 11.5, color: (r.datos && r.datos.fuera_de_rango) ? "#c0392b" : "#5a6472" } },
+                r.datos && r.datos.formato === "tabla_petcolinas"
+                  ? (r.datos.fuera_de_rango ? r.datos.fuera_de_rango + " valor(es) fuera del rango de perro" : "Todo dentro del rango de perro")
+                  : (r.datos && r.datos.paginas ? r.datos.paginas + " pág. (formato anterior)" : ""))),
             E("div", { style: { display: "flex", gap: 6 } },
               r.pdf_path && E("button", { onClick: () => abrirFirmado(r.pdf_path), style: btn("#121f38", "#fff") }, "📄 PDF PetColinas"),
               r.original_path && E("button", { onClick: () => abrirFirmado(r.original_path), style: btn("#fff", "#334155", "#e0e4e8") }, "Ver original"))))),
 
-    paginas && E(ModalLabPreparar, {
-      paginas, archivo, ocupado: guardando, cliente,
-      onCerrar: () => setPaginas(null), onGuardar: guardar
+    paginas && E(ModalHemograma, {
+      paginas, lectura, cliente, ocupado: guardando,
+      onCerrar: () => { setPaginas(null); setLectura(null); }, onGuardar: guardar
     }));
 }
 
-// Preparar el documento: se quita TODO lo que sea del laboratorio original (logo,
-// nombre, direccion, firma, marcas de agua) y se ve el resultado antes de generar.
-// No hay ningun campo de resultados: lo que hay en el documento no se puede cambiar.
-//  - Franjas de arriba y de abajo: se quitan de un golpe (ahi suelen estar el logo,
-//    el nombre, la direccion y la firma del laboratorio).
-//  - Recuadros: para lo que quede suelto (una marca de agua, un sello al costado).
-function ModalLabPreparar({ paginas, archivo, ocupado, cliente, onCerrar, onGuardar }) {
+// Revisar el hemograma ANTES de generar: el documento original a un lado y los
+// valores al otro. Del PDF vienen copiados tal cual de su texto (con el renglon de
+// donde salio cada uno); de una foto se escriben a mano. No se genera nada hasta
+// marcar que se compararon todos.
+function ModalHemograma({ paginas, lectura, cliente, ocupado, onCerrar, onGuardar }) {
   const E = React.createElement;
+  const lec = lectura || { valores: {} };
+  const leidos = lec.valores || {};
+  const [vals, setVals] = React.useState(() => { const o = {}; Object.keys(leidos).forEach((k) => { o[k] = leidos[k].valor; }); return o; });
+  const [fecha, setFecha] = React.useState(() => fechaISODeLab(lec.fecha) || hoy());
+  const [edad, setEdad] = React.useState(() => edadDesdeNacimiento(cliente && cliente.fechaNacimiento) || (lec.edad ? lec.edad.toLowerCase().replace("anos", "años").replace("ano", "año") : ""));
+  const [obs, setObs] = React.useState("");
+  const [revisado, setRevisado] = React.useState(false);
   const [pi, setPi] = React.useState(0);
-  const [modo, setModo] = React.useState("cubrir");           // "cubrir" | "recortar"
-  const [eds, setEds] = React.useState(() => paginas.map(() => ({ crop: null, cubrir: [] })));
-  const [arr, setArr] = React.useState(null);                 // arrastre en curso
-  const [tenir, setTenir] = React.useState(false);
-  const [fecha, setFecha] = React.useState(hoy());
-  const [prev, setPrev] = React.useState(null);               // vista previa del resultado
-  const [armando, setArmando] = React.useState(false);
-  const caja = React.useRef(null);
-
-  const pg = paginas[pi], ed = eds[pi];
-  const setEd = (f) => setEds((x) => x.map((e, j) => j === pi ? f(e) : e));
-  const frac = (ev) => {
-    const r = caja.current && caja.current.getBoundingClientRect ? caja.current.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
-    const cl = (v) => Math.min(1, Math.max(0, v));
-    return { x: cl((ev.clientX - r.left) / (r.width || 1)), y: cl((ev.clientY - r.top) / (r.height || 1)) };
+  const conRangos = esPerroLab(cliente && cliente.especie, lec.especie);
+  const meses = mesesDeEdadLab(edad);
+  const cachorro = conRangos && meses != null && meses < 6;
+  const nLeidos = Object.keys(leidos).length;
+  const set = (k, v) => { setVals((x) => ({ ...x, [k]: v })); setRevisado(false); };
+  const filas = filasHemograma(vals, conRangos);
+  const nFuera = filas.filter((f) => f.estado === "Alto" || f.estado === "Bajo").length;
+  const COLOR = { Alto: "#c0392b", Bajo: "#1a4fa0", Normal: "#1a6b3a" };
+  const lbl = { fontSize: 10.5, fontWeight: 700, color: "#5a6472", display: "block", marginBottom: 2 };
+  const inp = { padding: "6px 8px", borderRadius: 6, border: "1px solid #d0d5db", fontSize: 13, width: "100%", boxSizing: "border-box" };
+  const morfs = Object.keys(vals).filter((k) => k.startsWith("morf_"));
+  let grupo = null;
+  const fila = (a) => {
+    const v = vals[a.clave] || "", rango = conRangos ? a.perro : null, est = estadoLab(v, rango), l = leidos[a.clave];
+    const cambiado = l && String(l.valor) !== String(v);
+    const cab = a.grupo !== grupo ? (grupo = a.grupo, E("div", { key: "g" + a.clave, style: { fontWeight: 800, fontSize: 12, color: "#2aa3b8", margin: "10px 0 4px" } }, a.grupo)) : null;
+    return [cab, E("div", { key: a.clave, style: { display: "grid", gridTemplateColumns: "1.3fr 0.9fr 0.7fr 1fr", gap: 8, alignItems: "center", padding: "5px 0", borderBottom: "1px solid #eef1f4" } },
+      E("div", null, E("div", { style: { fontSize: 12.5, fontWeight: 700 } }, a.nombre),
+        l ? E("div", { style: { fontSize: 10.5, color: cambiado ? "#d45f1e" : "#8a94a0", lineHeight: 1.3 } }, (cambiado ? "Cambiado a mano. En el PDF: " : "En el PDF: ") + l.linea) : null),
+      E("input", { value: v, inputMode: a.texto ? "text" : "decimal", onChange: (e) => set(a.clave, e.target.value), style: { ...inp, fontWeight: 700 } }),
+      E("div", { style: { fontSize: 12, fontWeight: 800, color: COLOR[est] || "#8a94a0" } }, est || (v && !rango ? "Sin rango" : "")),
+      E("div", { style: { fontSize: 11, color: "#5a6472" } }, (rango ? rangoTextoLab(rango) + " " : "") + a.unidad))];
   };
-  const rect = (a) => ({ x: Math.min(a.x0, a.x1), y: Math.min(a.y0, a.y1), w: Math.abs(a.x1 - a.x0), h: Math.abs(a.y1 - a.y0) });
-  const empezar = (ev) => { const p = frac(ev); setArr({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); if (ev.currentTarget.setPointerCapture) { try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (e) {} } };
-  const mover = (ev) => { if (arr) { const p = frac(ev); setArr({ ...arr, x1: p.x, y1: p.y }); } };
-  const soltar = () => {
-    if (!arr) return;
-    const r = rect(arr); setArr(null);
-    if (r.w < 0.01 || r.h < 0.01) return;                      // un clic suelto no es un recuadro
-    if (modo === "cubrir") setEd((e) => ({ ...e, cubrir: [...e.cubrir, r] }));
-    else setEd((e) => ({ ...e, crop: r }));
-  };
-  // Franjas: viven dentro del recorte (que es lo que se conserva).
-  const c0 = ed.crop || { x: 0, y: 0, w: 1, h: 1 };
-  const arriba = Math.round(c0.y * 100), abajo = Math.round((1 - c0.y - c0.h) * 100);
-  const franja = (cual, v) => {
-    const t = cual === "arriba" ? v / 100 : c0.y, bj = cual === "abajo" ? v / 100 : 1 - c0.y - c0.h;
-    const h = Math.max(0.1, 1 - t - bj);
-    setEd((e) => (t <= 0 && bj <= 0 && c0.x === 0 && c0.w === 1) ? { ...e, crop: null } : { ...e, crop: { x: c0.x, y: t, w: c0.w, h } });
-    setPrev(null);
-  };
-  async function verComoQueda() {
-    setArmando(true);
-    try { setPrev(await componerPaginaLab(pg, ed, tenir)); } catch (e) { avisar("No se pudo armar la vista previa: " + e.message, "error"); }
-    setArmando(false);
-  }
-  const pct = (v) => (v * 100) + "%";
-  const caja2 = (r, est, key) => E("div", { key, style: { position: "absolute", left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h), boxSizing: "border-box", pointerEvents: "none", ...est } });
-  const nCub = eds.reduce((s, e) => s + e.cubrir.length, 0);
-  const btn = (act) => ({ padding: "7px 12px", borderRadius: 8, border: "1.5px solid " + (act ? "#f08a1c" : "#d0d5db"), background: act ? "#fff3e3" : "#fff", cursor: "pointer", fontSize: 12.5, fontWeight: 700 });
-  const lbl = { fontSize: 10.5, fontWeight: 700, color: "#5a6472", textTransform: "uppercase", display: "block", marginBottom: 2 };
-  const inp = { padding: "6px 8px", borderRadius: 6, border: "1px solid #d0d5db", fontSize: 12.5, width: "100%", boxSizing: "border-box" };
-  const sombra = { background: "rgba(18,31,56,0.55)" };
 
   return E("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 12 } },
-    E("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 1000, maxHeight: "94vh", display: "flex", flexDirection: "column", overflow: "hidden" } },
+    E("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 1180, maxHeight: "94vh", display: "flex", flexDirection: "column", overflow: "hidden" } },
       E("div", { style: { padding: "14px 18px", borderBottom: "1px solid #e0e4e8" } },
         E("div", { style: { fontWeight: 800, fontSize: 16 } }, "Convertir a formato PetColinas"),
-        E("div", { style: { fontSize: 12, color: "#5a6472", marginTop: 2, lineHeight: 1.5 } },
-          "Quita todo lo del laboratorio original (logo, nombre, direcci\u00F3n, firma, marcas de agua). Los resultados quedan EXACTAMENTE como est\u00E1n: no se leen ni se reescriben.")),
-      E("div", { style: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 18px" } },
-        paginas.length > 1 && E("div", { style: { display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, marginBottom: 10 } },
-          E("button", { onClick: () => { setPi(Math.max(0, pi - 1)); setPrev(null); }, disabled: pi === 0, style: btn(false) }, "\u2190"),
-          "P\u00E1gina " + (pi + 1) + " de " + paginas.length,
-          E("button", { onClick: () => { setPi(Math.min(paginas.length - 1, pi + 1)); setPrev(null); }, disabled: pi === paginas.length - 1, style: btn(false) }, "\u2192")),
-
-        E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14, marginBottom: 12, background: "#f4f7f9", borderRadius: 10, padding: "10px 14px" } },
-          E("div", null, E("label", { style: lbl }, "Quitar la franja de ARRIBA: " + arriba + "%"),
-            E("input", { type: "range", min: 0, max: 45, step: 1, value: arriba, onChange: (e) => franja("arriba", Number(e.target.value)), style: { width: "100%" } }),
-            E("div", { style: { fontSize: 11, color: "#5a6472" } }, "Logo, nombre y direcci\u00F3n del laboratorio.")),
-          E("div", null, E("label", { style: lbl }, "Quitar la franja de ABAJO: " + abajo + "%"),
-            E("input", { type: "range", min: 0, max: 45, step: 1, value: abajo, onChange: (e) => franja("abajo", Number(e.target.value)), style: { width: "100%" } }),
-            E("div", { style: { fontSize: 11, color: "#5a6472" } }, "Firma, sello y pie del laboratorio."))),
-
-        E("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 } },
-          E("button", { onClick: () => setModo("cubrir"), style: btn(modo === "cubrir") }, "\u25AD Tapar un recuadro"),
-          E("button", { onClick: () => setModo("recortar"), style: btn(modo === "recortar") }, "\u2702 Elegir \u00E1rea a conservar"),
-          E("button", { onClick: () => { setEd((e) => ({ ...e, cubrir: e.cubrir.slice(0, -1) })); setPrev(null); }, disabled: !ed.cubrir.length, style: { ...btn(false), opacity: ed.cubrir.length ? 1 : 0.45 } }, "\u21B6 Quitar \u00FAltimo recuadro"),
-          ed.crop && E("button", { onClick: () => { setEd((e) => ({ ...e, crop: null })); setPrev(null); }, style: btn(false) }, "Quitar recorte")),
-        E("div", { style: { fontSize: 12, color: "#0f6f82", marginBottom: 8, fontWeight: 600 } },
-          modo === "cubrir" ? "Arrastra el rat\u00F3n sobre lo que quieras tapar (una marca de agua, un sello al costado\u2026). Puedes marcar varios."
-                            : "Arrastra para elegir la parte del documento que se conserva; lo de afuera se quita."),
-
-        prev
-          ? E("div", null,
-              E("div", { style: { fontSize: 12.5, fontWeight: 800, color: "#1a6b3a", marginBottom: 6 } }, "As\u00ED queda la p\u00E1gina " + (pi + 1) + " (la cabecera y el pie de PetColinas se agregan al generar). Revisa que no quede nada del laboratorio."),
-              E("div", { style: { width: "100%", maxWidth: 640, margin: "0 auto", border: "2px solid #2aa3b8", lineHeight: 0 } },
-                E("img", { src: prev.url, alt: "Vista previa", style: { width: "100%", display: "block" } })),
-              E("div", { style: { textAlign: "center", marginTop: 8 } }, E("button", { onClick: () => setPrev(null), style: btn(false) }, "\u2190 Seguir editando")))
-          : E("div", { ref: caja, onPointerDown: empezar, onPointerMove: mover, onPointerUp: soltar,
-              style: { position: "relative", width: "100%", maxWidth: 640, margin: "0 auto", cursor: "crosshair", touchAction: "none", userSelect: "none", border: "1.5px solid #cfd6dc", lineHeight: 0 } },
-              E("img", { src: pg.url, alt: "Documento original", draggable: false, style: { width: "100%", display: "block", pointerEvents: "none" } }),
-              ed.crop && caja2({ x: 0, y: 0, w: 1, h: ed.crop.y }, sombra, "c1"),
-              ed.crop && caja2({ x: 0, y: ed.crop.y + ed.crop.h, w: 1, h: 1 - ed.crop.y - ed.crop.h }, sombra, "c2"),
-              ed.crop && caja2({ x: 0, y: ed.crop.y, w: ed.crop.x, h: ed.crop.h }, sombra, "c3"),
-              ed.crop && caja2({ x: ed.crop.x + ed.crop.w, y: ed.crop.y, w: 1 - ed.crop.x - ed.crop.w, h: ed.crop.h }, sombra, "c4"),
-              ed.crop && caja2(ed.crop, { border: "2px dashed #2aa3b8" }, "c5"),
-              ed.cubrir.map((r, i) => caja2(r, { background: "#fff", border: "2px solid #f08a1c" }, "v" + i)),
-              arr && caja2(rect(arr), { border: "2px dashed " + (modo === "cubrir" ? "#f08a1c" : "#2aa3b8"), background: modo === "cubrir" ? "rgba(240,138,28,0.18)" : "rgba(42,163,184,0.12)" }, "arr")),
-
-        E("div", { style: { display: "flex", gap: 12, flexWrap: "wrap", marginTop: 14, alignItems: "flex-end" } },
-          E("div", { style: { flex: "0 0 150px" } }, E("label", { style: lbl }, "Fecha del resultado"),
-            E("input", { type: "date", value: fecha, onChange: (e) => setFecha(e.target.value), style: inp })),
-          E("button", { onClick: verComoQueda, disabled: armando, style: btn(false) }, armando ? "Armando\u2026" : "\uD83D\uDC41 Ver c\u00F3mo queda")),
-        E("label", { style: { display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, marginTop: 12, cursor: "pointer", lineHeight: 1.45 } },
-          E("input", { type: "checkbox", checked: tenir, onChange: (e) => { setTenir(e.target.checked); setPrev(null); }, style: { marginTop: 2 } }),
-          E("span", null, E("strong", null, "Te\u00F1ir el texto de azul marino PetColinas. "),
-            "Los n\u00FAmeros no cambian de forma, pero lo que el laboratorio marc\u00F3 en color (por ejemplo un valor alto en rojo) pasa a azul. D\u00E9jalo apagado si tu laboratorio se\u00F1ala as\u00ED los valores fuera de rango."))),
+        E("div", { style: { fontSize: 12.5, marginTop: 4, lineHeight: 1.5, fontWeight: 600, color: lec.conTexto && nLeidos ? "#1a6b3a" : "#d45f1e" } },
+          lec.conTexto && nLeidos
+            ? "Copi\u00E9 " + nLeidos + " valores tal cual vienen en el texto del PDF. Comp\u00E1ralos uno por uno con el original de la izquierda antes de generar."
+            : "Este documento no trae texto que se pueda copiar (es una foto o un escaneo). Escribe cada valor mirando el original de la izquierda."),
+        !conRangos && E("div", { style: { fontSize: 12, marginTop: 4, color: "#c0392b", fontWeight: 600 } },
+          "Solo hay rangos de PERRO cargados. Este paciente no figura como perro: la hoja saldr\u00E1 sin rangos normales.")),
+      E("div", { style: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 18px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 } },
+        E("div", null,
+          paginas.length > 1 && E("div", { style: { display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, marginBottom: 8 } },
+            E("button", { onClick: () => setPi(Math.max(0, pi - 1)), disabled: pi === 0 }, "\u2190"),
+            "P\u00E1gina " + (pi + 1) + " de " + paginas.length,
+            E("button", { onClick: () => setPi(Math.min(paginas.length - 1, pi + 1)), disabled: pi === paginas.length - 1 }, "\u2192")),
+          E("div", { style: { fontSize: 11, fontWeight: 700, color: "#5a6472", marginBottom: 4 } }, "Documento original (solo para comparar: no sale en la hoja)"),
+          E("div", { style: { border: "1.5px solid #cfd6dc", lineHeight: 0, position: "sticky", top: 0 } },
+            E("img", { src: paginas[pi].url, alt: "Documento original", style: { width: "100%", display: "block" } }))),
+        E("div", null,
+          E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 6 } },
+            E("div", { style: { flex: "0 0 150px" } }, E("label", { style: lbl }, "Fecha de la muestra"),
+              E("input", { type: "date", value: fecha, onChange: (e) => setFecha(e.target.value), style: inp })),
+            E("div", { style: { flex: "1 1 150px" } }, E("label", { style: lbl }, "Edad del paciente"),
+              E("input", { value: edad, onChange: (e) => setEdad(e.target.value), placeholder: "Ej.: 2 meses, 3 a\u00F1os", style: inp }))),
+          cachorro && E("div", { style: { fontSize: 11.5, color: "#0f6f82", marginBottom: 6 } }, "Cachorro menor de 6 meses: la hoja lleva una nota de que su serie roja sale normalmente m\u00E1s baja."),
+          LAB_ANALITOS.map(fila),
+          morfs.length > 0 && E("div", { style: { fontWeight: 800, fontSize: 12, color: "#2aa3b8", margin: "10px 0 4px" } }, "Morfolog\u00EDa de los gl\u00F3bulos rojos"),
+          morfs.map((k) => E("div", { key: k, style: { display: "grid", gridTemplateColumns: "1.3fr 1.6fr", gap: 8, alignItems: "center", padding: "5px 0", borderBottom: "1px solid #eef1f4" } },
+            E("div", null, E("div", { style: { fontSize: 12.5, fontWeight: 700 } }, leidos[k] ? leidos[k].morfologia.charAt(0) + leidos[k].morfologia.slice(1).toLowerCase() : k.slice(5)),
+              leidos[k] && E("div", { style: { fontSize: 10.5, color: "#8a94a0" } }, "En el PDF: " + leidos[k].linea)),
+            E("input", { value: vals[k] || "", onChange: (e) => set(k, e.target.value), style: inp }))),
+          E("div", { style: { marginTop: 10 } }, E("label", { style: lbl }, "Observaciones de PetColinas (opcional, salen en la hoja)"),
+            E("textarea", { value: obs, onChange: (e) => setObs(e.target.value), rows: 2, style: { ...inp, resize: "vertical" } })))),
       E("div", { style: { padding: "12px 18px", borderTop: "1px solid #e0e4e8", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" } },
-        E("div", { style: { flex: 1, fontSize: 12, color: "#5a6472", minWidth: 200 } },
-          (arriba || abajo ? "Se quita " + (arriba ? arriba + "% de arriba" : "") + (arriba && abajo ? " y " : "") + (abajo ? abajo + "% de abajo" : "") + ". " : "") +
-          (nCub ? nCub + " recuadro(s) tapando. " : "") +
-          (!arriba && !abajo && !nCub && !ed.crop ? "A\u00FAn no quitas nada del laboratorio: usa \u00ABVer c\u00F3mo queda\u00BB para revisar." : "")),
+        E("label", { style: { flex: 1, minWidth: 240, display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, cursor: "pointer", lineHeight: 1.4 } },
+          E("input", { type: "checkbox", checked: revisado, onChange: (e) => setRevisado(e.target.checked), style: { marginTop: 2 } }),
+          E("span", null, E("strong", null, "Compar\u00E9 cada valor con el documento original. "),
+            filas.length + " valor(es) en la hoja" + (conRangos ? ", " + nFuera + " fuera del rango de perro." : "."))),
         E("button", { onClick: onCerrar, disabled: ocupado, style: { padding: "10px 16px", borderRadius: 9, border: "1.5px solid #e0e4e8", background: "#f8f9fa", cursor: "pointer", fontWeight: 700 } }, "Cancelar"),
-        E("button", { onClick: () => onGuardar({ ediciones: eds, tenir, fecha }), disabled: ocupado || !fecha,
-          style: { padding: "10px 18px", borderRadius: 9, border: "none", background: ocupado ? "#aab3bd" : "#f08a1c", color: "#fff", cursor: ocupado ? "default" : "pointer", fontWeight: 800 } },
+        E("button", { onClick: () => onGuardar({ valores: vals, fecha, edad, observaciones: obs.trim(), conRangos, cachorro }),
+          disabled: ocupado || !fecha || !revisado || !filas.length,
+          style: { padding: "10px 18px", borderRadius: 9, border: "none", background: (ocupado || !revisado || !filas.length) ? "#aab3bd" : "#f08a1c", color: "#fff", cursor: (ocupado || !revisado) ? "default" : "pointer", fontWeight: 800 } },
           ocupado ? "Generando\u2026" : "Generar PDF PetColinas"))));
 }
 
