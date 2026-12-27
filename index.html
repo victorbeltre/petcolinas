@@ -15091,7 +15091,10 @@ function comisionesNominaPorTarifa(ventas, tarifas, desde, hasta, opts = {}) {
       if (/cortes[ií]a/i.test(nombre + " " + (it.nota || ""))) { cortesias += cant; continue; }
       const t = tarifaDeServicioNomina(nombre, tarifas);
       if (t) {
-        const monto = r2(Number(t.comision) * cant);
+        // Servicio de un plan preventivo: su comision normal x (1 - descuento del plan).
+        const factorPlan = factorComisionPlan(it);
+        if (it.planPreventivo && factorPlan === 0) continue;
+        const monto = r2(Number(t.comision) * cant * factorPlan);
         // Cuando otro colaborador cubre el servicio (26 nov 2026: Alexander falto y
         // Naylan hizo el baño), la linea lleva `realizadoPor` y la comision es de
         // quien lo hizo, con el monto de la tarifa del servicio.
@@ -22509,7 +22512,7 @@ function restantesPlanPreventivo(p) {
     .filter((it) => it.quedan > 0);
 }
 // Marca usado UN servicio del plan. Devuelve el plan nuevo, o null si no le queda.
-function usarServicioPlan(p, clave, fecha) {
+function usarServicioPlan(p, clave, fecha, ventaId) {
   const inc = incluyeDe(p);
   if (!inc) return null;
   const i = inc.findIndex((it) => it.clave === clave);
@@ -22517,8 +22520,32 @@ function usarServicioPlan(p, clave, fecha) {
   const it = inc[i];
   if ((Number(it.usados) || 0) >= (Number(it.cant) || 0)) return null;
   const nuevo = inc.map((x, j) => j === i
-    ? { ...x, usados: (Number(x.usados) || 0) + 1, fechas: [...(x.fechas || []), String(fecha || hoy()).slice(0, 10)] } : x);
+    ? { ...x, usados: (Number(x.usados) || 0) + 1, fechas: [...(x.fechas || []), String(fecha || hoy()).slice(0, 10)],
+        ventas: ventaId != null ? [...(x.ventas || []), String(ventaId)] : (x.ventas || []) } : x);
   return { ...p, incluye: nuevo, banosusados: nuevo.reduce((n, x) => n + (Number(x.usados) || 0), 0) };
+}
+// Cada servicio usado del plan queda como una venta de RD$ 0 de veterinaria (la plata
+// ya entro al vender el plan) para que la VISITA quede en el historial y la doctora
+// cobre su comision. Victor (27 dic 2026, voz): la comision es la normal de su tarifa,
+// pero sobre el precio con el descuento del plan (15% menos si el plan se vendio al 15%).
+function ventaUsoPlan(p, clave, fecha, id) {
+  const it = (incluyeDe(p) || []).find((x) => x.clave === clave);
+  if (!it) return null;
+  const nombre = (it.tarifa || it.nombre) + " (plan preventivo)";
+  return {
+    id: id || Date.now(), fecha: String(fecha || hoy()).slice(0, 10), cliente: p.mascota, area: "veterinaria",
+    servicio: nombre, descripcion: nombre, total: 0, comision: 0, formaPago: "Plan preventivo", formapago: "Plan preventivo",
+    recibidoPor: "", notas: "Servicio del " + (p.nombre || "plan preventivo") + " (ya pagado al vender el plan)",
+    items: [{ nombre, precio: 0, subtotal: 0, area: "veterinaria", qty: 1,
+              planPreventivo: { paqueteId: String(p.id), clave, desc: Number(it.desc) || 0 } }]
+  };
+}
+// Factor de la comision de un servicio usado del plan: 1 - descuento. Un uso deshecho = 0.
+function factorComisionPlan(it) {
+  const pp = it && it.planPreventivo;
+  if (!pp) return 1;
+  if (pp.anulado) return 0;
+  return Math.max(0, 1 - Math.min(90, Math.max(0, Number(pp.desc) || 0)) / 100);
 }
 // Deshace el ultimo uso de ese servicio (por si se marco por error).
 function deshacerServicioPlan(p, clave) {
@@ -22527,12 +22554,13 @@ function deshacerServicioPlan(p, clave) {
   const i = inc.findIndex((it) => it.clave === clave);
   if (i < 0 || !(Number(inc[i].usados) > 0)) return null;
   const nuevo = inc.map((x, j) => j === i
-    ? { ...x, usados: Number(x.usados) - 1, fechas: (x.fechas || []).slice(0, -1) } : x);
+    ? { ...x, usados: Number(x.usados) - 1, fechas: (x.fechas || []).slice(0, -1), ventas: (x.ventas || []).slice(0, -1) } : x);
   return { ...p, incluye: nuevo, banosusados: nuevo.reduce((n, x) => n + (Number(x.usados) || 0), 0) };
 }
 // La fila nueva de pc_paquetes al vender un plan preventivo.
-function filaPlanPreventivo(plan, mascota, clienteid, precio, fecha) {
-  const inc = plan.incluye.map((it) => ({ clave: it.clave, nombre: it.nombre, cant: it.cant, usados: 0, fechas: [] }));
+function filaPlanPreventivo(plan, mascota, clienteid, precio, fecha, descPct) {
+  const d = Math.min(90, Math.max(0, Number(descPct) || 0));
+  const inc = plan.incluye.map((it) => ({ clave: it.clave, nombre: it.nombre, tarifa: it.tarifa, cant: it.cant, usados: 0, fechas: [], desc: d, ventas: [] }));
   return {
     id: Date.now(), mascota, clienteid: String(clienteid || ""), nombre: plan.nombre,
     banostotal: inc.reduce((n, x) => n + x.cant, 0), banosusados: 0,
@@ -22578,7 +22606,7 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
     if (monto <= 0) { avisar("Pon el precio del plan."); return; }
     if (planPreventivoDe(mascota, paquetes)) { avisar(mascota + " ya tiene un plan preventivo activo."); return; }
     const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === mascota.toLowerCase());
-    const fila = filaPlanPreventivo(plan, mascota, cli && cli.id, monto, hoy());
+    const fila = filaPlanPreventivo(plan, mascota, cli && cli.id, monto, hoy(), desc);
     setPaquetes((prev) => [...(prev || []), fila]);
     // Se cobra completo hoy: entra en la caja como cualquier venta de veterinaria.
     if (typeof setVentas === "function") {
@@ -22593,15 +22621,25 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
     setVendiendo(null); setMascotaSel(""); setBusq("");
   }
   function usar(p, clave) {
-    const nuevo = usarServicioPlan(p, clave, hoy());
-    if (!nuevo) { avisar("A ese servicio ya no le quedan usos en el plan."); return; }
+    const venta = ventaUsoPlan(p, clave, hoy(), Date.now());
+    const nuevo = usarServicioPlan(p, clave, hoy(), venta && venta.id);
+    if (!nuevo || !venta) { avisar("A ese servicio ya no le quedan usos en el plan."); return; }
     setPaquetes((prev) => (prev || []).map((x) => String(x.id) === String(p.id) ? nuevo : x));
+    // Visita en el historial + comision de la doctora (sobre el precio con descuento).
+    if (typeof setVentas === "function") setVentas((prev) => [...(prev || []), venta]);
   }
   function deshacer(p, clave) {
     const nuevo = deshacerServicioPlan(p, clave);
     if (!nuevo) return;
     if (!confirm("\xBFDeshacer el \xFAltimo uso marcado?")) return;
+    const ventaId = ((incluyeDe(p) || []).find((x) => x.clave === clave) || {}).ventas;
+    const ultima = Array.isArray(ventaId) && ventaId.length ? ventaId[ventaId.length - 1] : null;
     setPaquetes((prev) => (prev || []).map((x) => String(x.id) === String(p.id) ? nuevo : x));
+    // La venta de ese uso NO se borra (historial intacto): queda anulada y sin comision.
+    if (ultima && typeof setVentas === "function") setVentas((prev) => (prev || []).map((v) => String(v.id) !== String(ultima) ? v : {
+      ...v, notas: (v.notas || "") + " \xB7 Uso anulado el " + hoy(),
+      items: (v.items || []).map((it) => it && it.planPreventivo ? { ...it, planPreventivo: { ...it.planPreventivo, anulado: true } } : it)
+    }));
   }
 
   const kpi = (icono, valor, label, sub, color, bg) => E("div", {

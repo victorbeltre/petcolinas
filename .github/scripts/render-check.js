@@ -859,6 +859,22 @@ render("PlanPreventivoSeccion", sandbox.PlanPreventivoSeccion, {
   const m = enVM("mensajeComoSiguio")(s);
   if (!/^Hola Caroline!/.test(m) || !/Luna/.test(m) || !/27\/12/.test(m)) fallo("mensaje como siguio: " + m);
   if (/Aylein/.test(m)) fallo("el mensaje no nombra a una doctora que ya no trabaja aqui");
+  // Comision de la doctora por un servicio del plan (Victor 27 dic): su tarifa normal
+  // sobre el precio con el descuento del plan (15% -> 85% de la comision).
+  const filaD = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8500, "2026-12-27", 15);
+  if (filaD.incluye[1].desc !== 15 || filaD.incluye[1].tarifa !== "Consulta") fallo("la fila guarda tarifa y descuento");
+  const vU = enVM("ventaUsoPlan")(filaD, "control", "2027-01-10", 777);
+  if (vU.total !== 0 || vU.area !== "veterinaria" || vU.items[0].planPreventivo.desc !== 15 || !/^Consulta/.test(vU.items[0].nombre)) fallo("venta de uso: " + JSON.stringify(vU));
+  const usadoD = enVM("usarServicioPlan")(filaD, "control", "2027-01-10", 777);
+  if (usadoD.incluye[1].ventas[0] !== "777") fallo("el uso guarda el id de su venta");
+  const tarN = [{ servicio: "Consulta", comision: 300, empleado_id: "naylan" }];
+  const com = enVM("comisionesNominaPorTarifa")([vU], tarN, "2027-01-01", "2027-01-31", {});
+  if (!com.porEmpleado.naylan || com.porEmpleado.naylan.total !== 255) fallo("consulta del plan: 300 x 85% = 255: " + JSON.stringify(com.porEmpleado));
+  const anul = { ...vU, items: [{ ...vU.items[0], planPreventivo: { ...vU.items[0].planPreventivo, anulado: true } }] };
+  const com2 = enVM("comisionesNominaPorTarifa")([anul], tarN, "2027-01-01", "2027-01-31", {});
+  if (com2.porEmpleado.naylan && com2.porEmpleado.naylan.total !== 0) fallo("un uso deshecho no paga comision");
+  const normal = { ...vU, items: [{ nombre: "Consulta", qty: 1 }] };
+  if (enVM("comisionesNominaPorTarifa")([normal], tarN, "2027-01-01", "2027-01-31", {}).porEmpleado.naylan.total !== 300) fallo("una consulta normal sigue pagando 300");
 })();
 render("ModalChequeo", sandbox.ModalChequeo, {
   mascota: "Doky Diaz", fecha: "2026-08-17",

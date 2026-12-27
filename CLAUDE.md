@@ -445,9 +445,13 @@ En 2026, 75 de 96 mascotas de veterinaria vinieron UNA sola vez. Dos piezas para
   Se guarda en pc_paquetes con la columna jsonb `incluye` [{clave, nombre, cant, usados, fechas}];
   banostotal/banosusados = total de servicios (asi paqActivo sirve igual). `paqueteDe` (banos) IGNORA
   los preventivos. Venderlo crea una venta de veterinaria por el total (entra en Caja). "Usar hoy"
-  marca un servicio (con fecha) y "Deshacer" lo devuelve; NO crea venta ni comision (pendiente de
-  Victor: si la doctora cobra tarifa por los servicios del plan). En Ventas sale un aviso verde si la
-  mascota tiene plan, para no cobrar lo ya pagado.
+  marca un servicio (con fecha) y crea una venta de RD$ 0 de veterinaria ("<tarifa> (plan preventivo)",
+  forma "Plan preventivo", `ventaUsoPlan`) para que la visita quede en el historial. COMISION (Victor,
+  27 dic, voz): la doctora cobra su tarifa normal x (1 - descuento del plan): el item lleva
+  `planPreventivo.desc` y `factorComisionPlan` lo aplica en `comisionesNominaPorTarifa` (consulta de
+  300 con plan al 15% = 255). "Deshacer" NO borra la venta: la marca `planPreventivo.anulado` (comision 0).
+  En Ventas sale un aviso verde si la mascota tiene plan, para no cobrar lo ya pagado.
+  Migracion M46 APLICADA el 27 dic 2026.
 - Seguimientos: tras facturar una CONSULTA, ademas del control a 30 dias, se crea "¿Como siguio?" a
   los 2 dias (`seguimientoComoSiguio`, `mensajeComoSiguio`), con el telefono del CRM. Frecuencia 0 =
   una sola vez: "Hecho" lo cierra (no lo reprograma). control_post_consulta ya tiene tipo y mensaje
