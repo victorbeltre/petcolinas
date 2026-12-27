@@ -5731,6 +5731,7 @@ function bloqueProximaCitaWA(pc, mascota) {
   );
   return "\n\n\u{1F5D3}️ Su pr\xF3xima cita: *" + fechaLargaRD(pc.fecha) + (pc.hora ? " a las " + pc.hora : "") + "*" +
     "\n" + sinEmoji(String(pc.label || "")) +
+    (pc.motivo ? "\n_" + pc.motivo + "_" : "") +
     (enlaceCal ? "\n\n\u{1F4C5} T\xF3quelo para guardarla en su calendario:\n" + enlaceCal : "");
 }
 function enviarPDFWhatsApp(f, clientes) {
@@ -9982,8 +9983,9 @@ const CADENCIA_SERVICIO = [
   { re: /ba[ñn]o.*medicad|medicad.*ba[ñn]o/i, dias: 7, tipo: "grooming", label: "Ba\xF1o medicado",
     fuente: "ISCAID 2020 (dermatitis/pioderma): baño medicado 1-2 veces por semana mientras dura el tratamiento" },
   // Con limites de palabra: "vacunas" contiene "unas" y "spa" sale dentro de otras palabras.
-  { re: /\bba[ñn]o|\bcorte\b|grooming|pulido|\bu[ñn]as\b|\bspa\b|desenrede|deslanado/i, no: /medicad/i,
-    dias: 28, tipo: "grooming", label: "Ba\xF1o y corte", fuente: "Costumbre de peluqueria: cada 4 semanas" }
+  // porRaza: el plazo sale de la raza (tipo de pelo) y el tamaño de la ficha (`intervaloGrooming`).
+  { re: /\bba[ñn]o|\bcorte\b|grooming|pulido|\bu[ñn]as\b|\bspa\b|desenrede|deslanado/i, no: /medicad/i, porRaza: true,
+    dias: 28, tipo: "grooming", label: "Ba\xF1o y corte", fuente: "Costumbre de peluqueria segun el pelo: 3 a 6 semanas (sin raza ni tamaño, 4)" }
 ];
 function sumarDias(fechaISO, n) {
   const base = String(fechaISO || "").slice(0, 10);
@@ -10030,17 +10032,46 @@ function enlaceCalendarioGoogle(titulo, fechaISO, horaHHMM, duracionMin, detalle
 }
 // Del texto de la venta saca cual es el servicio que marca el ritmo. Gana el
 // intervalo MAS CORTO: si le hicieron bano y vacuna, vuelve por el bano.
+// BAÑOS SEGUN RAZA Y TAMAÑO (27 dic 2026, Victor: "hay perros que necesitan mayor
+// mantenimiento" y el dueño debe saber que se calcula por su raza y tamaño).
+// La raza dice el tipo de pelo; el tamaño manda cuando no hay raza o es mestizo.
+// Los nombres de raza vienen escritos de mil formas (shitzu, shih-poo, poddler...).
+const PELO_QUE_CRECE = /poo|pood|podd|pudd|caniche|shih|shit|shiz|chitz|tzu|shop-?tu|york|yorsh|malt|bichon|lhasa|cocker|cocki|croker|spani|schna|shna|pekin|malshi|havan|doodle|westie/;
+const PELO_DOBLE = /husky|golden|pomer|chow|border|pastor|akita|samoy|collie|malamute|mariposa|san bernardo/;
+const PELO_CORTO = /chihuahua|pug|bull|pit|bully|salchich|dachs|labrador|beagle|boxer|pinscher|doberman|rottw|dalmat|boston|pointer|weimar|corso|shar|basset|chihuaha/;
+function intervaloGrooming(ficha) {
+  const sinAcento = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const raza = sinAcento(ficha && ficha.raza).trim();
+  const tam = sinAcento(ficha && (ficha.tamano || ficha.tamaño));
+  const nombre = (ficha && (ficha.nombreMascota || ficha.nombremascota)) || "su mascota";
+  const razaTxt = String((ficha && ficha.raza) || "").trim();
+  if (raza && PELO_QUE_CRECE.test(raza)) return { dias: 21, label: "Ba\xF1o y corte (cada 3 semanas)",
+    motivo: "Calculamos esta fecha seg\xFAn la raza de " + nombre + " (" + razaTxt + "): su pelo crece sin parar y se enreda, por eso necesita ba\xF1o y arreglo cada 3 semanas." };
+  if (raza && PELO_DOBLE.test(raza)) return { dias: 35, label: "Ba\xF1o y deslanado (cada 5 semanas)",
+    motivo: "Calculamos esta fecha seg\xFAn la raza de " + nombre + " (" + razaTxt + "): tiene doble capa de pelo y suelta mucho, por eso le toca ba\xF1o y deslanado cada 5 semanas." };
+  if (raza && PELO_CORTO.test(raza)) return { dias: 42, label: "Ba\xF1o (cada 6 semanas)",
+    motivo: "Calculamos esta fecha seg\xFAn la raza de " + nombre + " (" + razaTxt + "): su pelo es corto, as\xED que con un ba\xF1o cada 6 semanas se mantiene bien." };
+  if (/grande/.test(tam)) return { dias: 42, label: "Ba\xF1o (cada 6 semanas)",
+    motivo: "Calculamos esta fecha seg\xFAn el tama\xF1o de " + nombre + " (grande): le toca ba\xF1o cada 6 semanas." };
+  if (/mediano/.test(tam)) return { dias: 35, label: "Ba\xF1o (cada 5 semanas)",
+    motivo: "Calculamos esta fecha seg\xFAn el tama\xF1o de " + nombre + " (mediano): le toca ba\xF1o cada 5 semanas." };
+  if (/peque/.test(tam)) return { dias: 28, label: "Ba\xF1o y corte (cada 4 semanas)",
+    motivo: "Calculamos esta fecha seg\xFAn el tama\xF1o de " + nombre + " (peque\xF1o): le toca ba\xF1o cada 4 semanas." };
+  return { dias: 28, label: "Ba\xF1o y corte (cada 4 semanas)", motivo: "" };
+}
 // `edadSemanas` (opcional, de la fecha de nacimiento de la ficha): activa el plazo
-// de cachorro de las vacunas y la desparasitacion.
-function proximaCitaSugerida(descripcion, fechaBase, edadSemanas) {
+// de cachorro de las vacunas y la desparasitacion. `ficha` (opcional): raza y
+// tamaño para el plazo de los baños.
+function proximaCitaSugerida(descripcion, fechaBase, edadSemanas, ficha) {
   const txt = String(descripcion || "");
   if (!txt.trim()) return null;
   let mejor = null;
   for (const c0 of CADENCIA_SERVICIO) {
     if (!c0.re.test(txt)) continue;
     if (c0.no && c0.no.test(txt)) continue;
-    const c = (c0.cachorro && Number.isFinite(edadSemanas) && edadSemanas < c0.cachorro.semanas)
+    let c = (c0.cachorro && Number.isFinite(edadSemanas) && edadSemanas < c0.cachorro.semanas)
       ? { ...c0, dias: c0.cachorro.dias, label: c0.cachorro.label } : c0;
+    if (c0.porRaza) c = { ...c0, ...intervaloGrooming(ficha) };
     if (!mejor || c.dias < mejor.dias) mejor = c;
   }
   if (!mejor) return null;
@@ -10048,17 +10079,21 @@ function proximaCitaSugerida(descripcion, fechaBase, edadSemanas) {
     fecha: evitarDomingo(sumarDias(fechaBase || hoy(), mejor.dias)),
     dias: mejor.dias,
     tipo: mejor.tipo,
-    label: mejor.label
+    label: mejor.label,
+    motivo: mejor.motivo || ""
   };
 }
 
 // Para la factura: la cita YA agendada de esa mascota (la que se creo al
 // facturar). Si no hay ninguna, se propone la que le tocaria por el servicio.
+function fichaMascota(mascota, clientes) {
+  const m = String(mascota || "").toLowerCase().trim();
+  if (!m) return null;
+  return (clientes || []).find((c) => String(c.nombreMascota || c.nombremascota || "").toLowerCase().trim() === m) || null;
+}
 // Edad en semanas de la mascota (ficha del CRM con fecha de nacimiento), o NaN.
 function edadSemanasMascota(mascota, clientes, alDia) {
-  const m = String(mascota || "").toLowerCase().trim();
-  if (!m) return NaN;
-  const ficha = (clientes || []).find((c) => String(c.nombreMascota || c.nombremascota || "").toLowerCase().trim() === m);
+  const ficha = fichaMascota(mascota, clientes);
   const fn = String((ficha && (ficha.fechaNacimiento || ficha.fechanacimiento)) || "").slice(0, 10);
   const d0 = new Date(fn + "T12:00:00"), d1 = new Date(String(alDia || hoy()).slice(0, 10) + "T12:00:00");
   if (isNaN(d0.getTime()) || isNaN(d1.getTime()) || d1 < d0) return NaN;
@@ -10080,8 +10115,8 @@ function proximaCitaDeFactura(f, citas, clientes) {
   }
   const txt = ((f && f.items) || []).map((i) => i.descripcion || i.nombre || "").join(" + ")
     || String((f && (f.servicio || f.descripcion)) || "");
-  const sug = proximaCitaSugerida(txt, desde, edadSemanasMascota(mascota, clientes, desde));
-  return sug ? { fecha: sug.fecha, hora: "", label: sug.label, agendada: false } : null;
+  const sug = proximaCitaSugerida(txt, desde, edadSemanasMascota(mascota, clientes, desde), fichaMascota(mascota, clientes));
+  return sug ? { fecha: sug.fecha, hora: "", label: sug.label, agendada: false, motivo: sug.motivo } : null;
 }
 // ── "Ninguna mascota se va sin su proxima cita" (Victor, 27 dic 2026) ──
 // Si el servicio no tiene plazo en la tabla, se pregunta a quien atiende; si lo
@@ -12980,7 +13015,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       );
       const msg = "\xA1Hola" + (quien ? " " + quien : "") + "! \u{1F43E} Le dejamos apartada la pr\xF3xima cita de *" + proxCita.mascota +
         "* en *PetColinas* para el *" + fechaLargaRD(proxCita.fecha) + "* a las *" + proxCita.hora + "*.\n\n" +
-        "\u{1F527} " + proxCita.label + "\n\nLe escribimos un d\xEDa antes para recordarle. \xA1Cualquier cambio nos avisa! \u{1F436}" +
+        "\u{1F527} " + proxCita.label + (proxCita.motivo ? "\n_" + proxCita.motivo + "_" : "") + "\n\nLe escribimos un d\xEDa antes para recordarle. \xA1Cualquier cambio nos avisa! \u{1F436}" +
         (enlaceCal ? "\n\n\u{1F4C5} T\xF3quelo para guardarla en su calendario:\n" + enlaceCal : "");
       abrirWA(tel, msg);
     }
@@ -13191,7 +13226,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     setUsaPaquete(false);
     setChequeoHecho(null);
     setChequeoDe(area === "grooming" && cliente ? { mascota: cliente, fecha } : null);
-    const sug = proximaCitaSugerida(descripcion, fecha, edadSemanasMascota(cliente, clientes, fecha));
+    const sug = proximaCitaSugerida(descripcion, fecha, edadSemanasMascota(cliente, clientes, fecha), fichaMascota(cliente, clientes));
     setProxCita(sug ? { ...sug, mascota: cliente || "", hora: "10:00", telefono: notifTel, desde: fecha } : null);
     setProxCitaOk("");
     setTimeout(() => setNotifExito(null), 6e3);

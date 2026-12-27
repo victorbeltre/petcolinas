@@ -470,6 +470,11 @@ doctora), CRM "Mascota Lista", Agenda "lista" (admin y doctora) y Facturar de la
 en la tabla se pregunta y, si lo dejan vacio, se recuerda la regla una vez (`pedirDiasProximaCita`);
 la cita queda en la Agenda a nombre de Naylan/Alexander (`empleadoDeCita`; antes "Valentina", que
 no salia en la Agenda de la doctora).
+BAÑOS POR RAZA Y TAMAÑO (Victor, mismo dia): `intervaloGrooming(ficha)`: pelo que crece (poodle,
+shih tzu, yorkie, maltes, mezclas -poo, cocker, schnauzer...) 21 dias; doble capa (husky, golden,
+pomerania, chow...) 35; pelo corto (chihuahua, pug, bulldog, pitbull...) 42; sin raza o mestizo, por
+tamaño (pequeño 28, mediano 35, grande 42); sin nada, 28. El WhatsApp le explica al dueño que la
+fecha sale de la raza/tamaño (`motivo`). Costumbre de peluqueria, no guia veterinaria.
 
 ## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
 Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las

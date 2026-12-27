@@ -504,11 +504,18 @@ render("CampanaResenas", sandbox.CampanaResenas, { clientes, ventas, firmaPorDef
     ["Aplicación Doxiciclina", "Control al terminar la doxiciclina/28"],
     ["Aplicación albendazol", "Desparasitación/90"],
     ["Bravecto 10-20 kg", "Refuerzo de Bravecto/84"],
-    ["Baño pequeño", "Baño y corte/28"],
+    ["Baño pequeño", "Baño y corte (cada 4 semanas)/28"],
     ["Baño medicado", "Baño medicado/7"],
-    ["Corte de uñas mas pulido", "Baño y corte/28"],
+    ["Corte de uñas mas pulido", "Baño y corte (cada 4 semanas)/28"],
     ["Sedación consciente", "null"],
   ];
+  // Baños segun raza y tamaño (27 dic 2026).
+  const banoRaza = (raza, tamano) => { const r = sug("Baño pequeño", "2026-12-22", NaN, { nombreMascota: "Toby", raza, tamano }); return r ? r.dias : null; };
+  [["Shitzu", "", 21], ["shih-poo", "", 21], ["Yorkie", "", 21], ["Husky siberiano", "", 35], ["Pomerania", "", 35],
+   ["Chihuahua", "", 42], ["Pitbull american blue", "", 42], ["Mestizo", "Grande (> 25 kg)", 42], ["Mestizo", "Mediano (10-25 kg)", 35],
+   ["", "Pequeño (< 10 kg)", 28], ["", "", 28]].forEach(([r, t, d]) => { if (banoRaza(r, t) !== d) errores.push("proxima cita: baño de \"" + r + "\"/\"" + t + "\" debe dar " + d + " dias, dio " + banoRaza(r, t)); });
+  const conMotivo = sug("Baño pequeño", "2026-12-22", NaN, { nombreMascota: "Toby", raza: "Shih tzu" });
+  if (!conMotivo || !/raza de Toby/.test(conMotivo.motivo)) errores.push("proxima cita: el mensaje debe explicar que la fecha sale de la raza");
   // Cachorro de 10 semanas: la quintuple pide la siguiente dosis a las 3 semanas.
   const cach = sug("Vacuna quíntuple", "2026-12-22", 10);
   if (!cach || cach.dias !== 21) errores.push("proxima cita: quintuple a un cachorro de 10 semanas debe dar 21 dias, dio " + (cach && cach.dias));
