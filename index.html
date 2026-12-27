@@ -5193,9 +5193,12 @@ function AvisoAntiparasitarios({ seguimientos = [], clientes = [], ventas = [], 
 // agrupar varias ventas del mismo cliente y día (baño + medicamento, por
 // ejemplo); el dinero se va aplicando a cada una hasta agotarse, para que el
 // saldo de cada venta quede bien y no solo el de la factura.
-function repartirCobro(ventasFactura, monto, forma, fechaRec, quien) {
+// `fechaPago` es el dia en que entro el dinero (22 dic 2026): al cobrar hoy una
+// factura vieja que en realidad se pago el dia de la cita, el abono iba con la
+// fecha de HOY y entraba en la caja de hoy (Shadow, Pechurina, Tobby Ovalles).
+function repartirCobro(ventasFactura, monto, forma, fechaRec, quien, fechaPago) {
   let restante = redondeo2(monto);
-  const fechaHoy = hoy();
+  const fechaHoy = fechaPago || hoy();
   return ventasFactura.map((v) => {
     // OJO: montoPorCobrar y NO saldoDe. Una venta pagada completa el mismo día
     // no tiene abonos, así que saldoDe daría el total y le cargaríamos al
@@ -5217,10 +5220,134 @@ function repartirCobro(ventasFactura, monto, forma, fechaRec, quien) {
   });
 }
 
+// ─── COBRO DOBLE (22 dic 2026) ───────────────────────────────────────────────
+// Al guardar una factura que vive en Ventas, cada servicio queda como una venta
+// aparte. Antes el pago registrado (abonos) se quedaba ENTERO en la primera
+// venta y las ventas nuevas salian "pagadas" sin abonos, asi que Caja contaba
+// el servicio agregado dos veces (Coco Plasencia: desenrede 690; Ruthy
+// Severino: refuerzo 6,000 colgado de un baño gratis). Ahora el dinero pagado
+// se reparte entre las ventas segun su total, conservando fecha y forma de
+// cada pago. Si sobra (se bajo un precio despues de cobrar), el sobrante se
+// queda en la ultima venta con total, para no perder dinero, y la alerta de
+// Caja lo muestra.
+function repartirAbonosEnVentas(abonos, totales) {
+  const res = (totales || []).map(() => []);
+  const cola = (abonos || []).filter((a) => (Number(a && a.monto) || 0) > 0)
+    .map((a) => ({ a, resta: redondeo2(a.monto) }));
+  let k = 0;
+  (totales || []).forEach((t, i) => {
+    let falta = redondeo2(Math.max(0, Number(t) || 0));
+    while (falta > 0.004 && k < cola.length) {
+      const c = cola[k];
+      const toma = redondeo2(Math.min(falta, c.resta));
+      res[i].push(Object.assign({}, c.a, { monto: toma }));
+      c.resta = redondeo2(c.resta - toma);
+      falta = redondeo2(falta - toma);
+      if (c.resta <= 0.004) k++;
+    }
+  });
+  if (k < cola.length && res.length) {
+    let j = res.length - 1;
+    while (j > 0 && !((Number(totales[j]) || 0) > 0)) j--;
+    for (; k < cola.length; k++) {
+      if (cola[k].resta > 0.004) res[j].push(Object.assign({}, cola[k].a, { monto: cola[k].resta }));
+    }
+  }
+  return res;
+}
+// Lo que Caja cuenta como dinero que entro por una venta, con las mismas reglas
+// que la vista pc_caja_libro: con abonos, la suma de los abonos; sin abonos, el
+// total, salvo que este pendiente o "sin cobro".
+function entradaCajaDeVenta(v) {
+  const ab = abonosDe(v).filter((a) => (Number(a && a.monto) || 0) > 0);
+  if (ab.length) return redondeo2(ab.reduce((n, a) => n + (Number(a.monto) || 0), 0));
+  const fp = String((v && (v.formapago || v.formaPago)) || "").toLowerCase().trim();
+  if (/pendiente|sin cobro|no se le cobr/.test(fp)) return 0;
+  return redondeo2(Number(v && v.total) || 0);
+}
+// Visitas (mismo cliente, mismo dia = una factura) donde Caja cuenta MAS dinero
+// del que se facturo: un pago que cubre otra venta, o pagos mayores que el total.
+// Es la alerta que pidio Victor el 22 dic para no volver a tener ese descuadre.
+function cobrosDeMasPorVisita(ventas, desde) {
+  const grupos = new Map();
+  (ventas || []).forEach((v) => {
+    const f = String((v && v.fecha) || "").slice(0, 10);
+    if (!f || (desde && f < desde)) return;
+    const clave = f + "|" + String(v.cliente || "").toLowerCase().trim();
+    if (!grupos.has(clave)) grupos.set(clave, { clave, fecha: f, cliente: v.cliente || "(sin nombre)", ventas: [] });
+    grupos.get(clave).ventas.push(v);
+  });
+  const out = [];
+  grupos.forEach((g) => {
+    const facturado = redondeo2(g.ventas.reduce((n, v) => n + (Number(v.total) || 0), 0));
+    const entrada = redondeo2(g.ventas.reduce((n, v) => n + entradaCajaDeVenta(v), 0));
+    const deMas = redondeo2(entrada - facturado);
+    if (deMas > 0.5) out.push(Object.assign(g, { facturado, entrada, deMas }));
+  });
+  return out.sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+}
+// Pagos que entran en la caja de `fecha` pero son de facturas de OTRO dia. Puede
+// ser correcto (el cliente vino hoy a pagar una deuda) o un error (se marco
+// pagada hoy una factura que se cobro el dia de la cita): Caja lo muestra para
+// que quien cuadra lo confirme.
+function cobrosDeOtroDia(ventas, fecha) {
+  const out = [];
+  (ventas || []).forEach((v) => {
+    const fv = String((v && v.fecha) || "").slice(0, 10);
+    if (!fv || fv === fecha) return;
+    abonosDe(v).forEach((a) => {
+      if (String((a && a.fecha) || "").slice(0, 10) === fecha && (Number(a.monto) || 0) > 0) {
+        out.push({ venta: v, fechaVenta: fv, monto: redondeo2(a.monto), forma: a.forma || "" });
+      }
+    });
+  });
+  return out;
+}
+// Deja un aviso en el panel de admin de Laura (pc_avisos, solo-admin). Sin
+// permiso o sin red no pasa nada: nunca frena la pantalla.
+async function registrarAvisoPC(aviso) {
+  try {
+    // El id lo pone la base (identity GENERATED ALWAYS): mandarlo hace fallar el insert.
+    const r = await supaFetch("pc_avisos", "POST", [Object.assign({
+      tipo: "sistema",
+      autor: "Sistema (" + (usuarioActual() || "app") + ")"
+    }, aviso)]);
+    return !(r && r.error);
+  } catch (e) { return false; }
+}
+
+// Subtotal de las lineas de una factura (sin ITBIS), con la misma cuenta que
+// calcTotales de Facturas: precio x cantidad, menos el descuento %, por linea.
+function subtotalLineasFactura(items) {
+  return (items || []).filter((it) => String(it.descripcion || "").trim()).reduce((s, it) => {
+    const bruto = (parseFloat(it.precio) || 0) * (parseInt(it.cantidad) || 1);
+    const desc = Math.min(100, Math.max(0, parseFloat(it.descuento) || 0));
+    return s + Math.round(bruto * (1 - desc / 100));
+  }, 0);
+}
+// Lo que hay que cobrar mientras se EDITA una factura (22 dic 2026). Antes el
+// panel de cobro leia solo las ventas ya guardadas: si se le agregaba un
+// desenrede a un baño, la devuelta se calculaba con el total viejo (Lucky
+// Gonzalez: 800 en vez de 1,490) y casi se le devuelve dinero de mas al
+// cliente. Ahora la diferencia entre las lineas del formulario y las que tenia
+// la factura al abrirla se suma (o resta) al total y a lo que falta por pagar.
+function cobroFacturaEditada({ totalGuardado, saldoGuardado, lineasAntes, lineasAhora }) {
+  const norm = (arr) => JSON.stringify((arr || []).filter((it) => String(it.descripcion || "").trim())
+    .map((it) => [String(it.descripcion).trim(), parseInt(it.cantidad) || 1, parseFloat(it.precio) || 0, parseFloat(it.descuento) || 0]));
+  const editada = lineasAhora != null && norm(lineasAntes) !== norm(lineasAhora);
+  const diferencia = editada ? redondeo2(subtotalLineasFactura(lineasAhora) - subtotalLineasFactura(lineasAntes)) : 0;
+  return {
+    editada, diferencia,
+    total: redondeo2((Number(totalGuardado) || 0) + diferencia),
+    saldo: Math.max(0, redondeo2((Number(saldoGuardado) || 0) + diferencia))
+  };
+}
+
 // Panel de cobro dentro de la factura. Muestra lo que el cliente ya pagó y lo
 // que falta, y permite registrar el pago completo o un abono, con la devuelta
-// en efectivo y la fecha para recordarle.
-function PagoDeFactura({ factura, ventas, setVentas }) {
+// en efectivo y la fecha para recordarle. `lineasForm` son las lineas que hay
+// AHORA en el formulario: si cambiaron, el cobro se calcula con ellas.
+function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
   const E = React.createElement;
   const [modo, setModo] = React.useState("total");      // "total" o "abono"
   const [forma, setForma] = React.useState("efectivo");
@@ -5228,6 +5355,10 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
   const [montoAbono, setMontoAbono] = React.useState("");
   const [fechaRec, setFechaRec] = React.useState("");
   const [guardado, setGuardado] = React.useState(null);
+  // Factura de OTRO dia: hay que decir cuando entro el dinero. Sin esto el pago
+  // iba con la fecha de hoy y descuadraba la caja de hoy (22 dic 2026).
+  const [cuando, setCuando] = React.useState("");       // "" | "hoy" | "factura" | "otra"
+  const [fechaOtra, setFechaOtra] = React.useState("");
 
   const ids = (factura && factura.ventaIds) || [];
   const misVentas = React.useMemo(
@@ -5237,14 +5368,27 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
   // Sin ventas detrás no hay nada que cobrar aquí: es una factura suelta.
   if (!misVentas.length) return null;
 
-  const totalFactura = misVentas.reduce((n, v) => n + (Number(v.total) || 0), 0);
+  const totalGuardado = misVentas.reduce((n, v) => n + (Number(v.total) || 0), 0);
   const yaAbonado = misVentas.reduce((n, v) => n + abonadoDe(v), 0);
   // Lo que falta de verdad. Con montoPorCobrar una venta ya pagada suma 0,
   // aunque no tenga abonos registrados.
-  const saldo = redondeo2(misVentas.reduce((n, v) => n + montoPorCobrar(v), 0));
+  const saldoGuardado = redondeo2(misVentas.reduce((n, v) => n + montoPorCobrar(v), 0));
+  // Si en el formulario se agrego, quito o cambio un servicio, el total y lo que
+  // falta se calculan con las lineas de AHORA (la devuelta tambien).
+  const ed = cobroFacturaEditada({ totalGuardado, saldoGuardado,
+    lineasAntes: factura.items, lineasAhora: lineasForm });
+  const totalFactura = ed.total;
+  const saldo = ed.saldo;
   const recDe = misVentas.map((v) => String(v.fechaRecordatorio || v.fecharecordatorio || "")).filter(Boolean)[0] || "";
+  const fechaFactura = String((factura && factura.fecha) || "").slice(0, 10);
+  const esDeOtroDia = !!fechaFactura && fechaFactura < hoy();
+  const fechaPago = !esDeOtroDia ? hoy()
+    : cuando === "hoy" ? hoy() : cuando === "factura" ? fechaFactura : cuando === "otra" ? fechaOtra : "";
 
   function registrar() {
+    // El pago se reparte entre las ventas GUARDADAS: con lineas sin guardar,
+    // el servicio nuevo todavia no existe como venta y quedaria fuera del cobro.
+    if (ed.editada) return avisar("Cambiaste los servicios de la factura. Guarda la factura primero y despu\xE9s registra el pago.");
     const esAbono = modo === "abono";
     const monto = esAbono ? redondeo2(parseFloat(montoAbono)) : saldo;
     if (esAbono) {
@@ -5253,15 +5397,17 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
       if (monto < saldo && !fechaRec) return avisar("Falta la fecha para recordarle al cliente que termine de pagar.");
     }
     if (!(monto > 0)) return avisar("Esta factura ya est\xE1 saldada.");
-    const actualizadas = repartirCobro(misVentas, monto, forma, esAbono ? fechaRec : "", usuarioActual());
+    if (esDeOtroDia && !fechaPago) return avisar("Esta factura es del " + fechaFactura + ". Elige cu\xE1ndo pag\xF3 el cliente: hoy, el d\xEDa de la factura u otra fecha.");
+    if (fechaPago > hoy()) return avisar("La fecha del pago no puede ser en el futuro.");
+    const actualizadas = repartirCobro(misVentas, monto, forma, esAbono ? fechaRec : "", usuarioActual(), fechaPago);
     const porId = new Map(actualizadas.map((v) => [String(v.id), v]));
     setVentas((prev) => (prev || []).map((v) => porId.get(String(v.id)) || v));
     actualizadas.forEach((v) => { upsertOne("pc_ventas", v).catch((e) => console.error("[PagoDeFactura]", e)); });
-    setGuardado({ monto, queda: redondeo2(saldo - monto) });
-    setMontoAbono(""); setRecibido("");
+    setGuardado({ monto, queda: redondeo2(saldo - monto), fecha: fechaPago });
+    setMontoAbono(""); setRecibido(""); setCuando(""); setFechaOtra("");
   }
 
-  if (saldo <= 0) {
+  if (saldo <= 0 && !ed.editada) {
     return E("div", { style: { background: "#d1fae5", border: "2px solid #059669", borderRadius: 10,
       padding: "12px 14px", marginTop: 14 } },
       E("div", { style: { fontWeight: 800, color: "#065f46", fontSize: 13.5 } },
@@ -5288,7 +5434,10 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
         E("span", { style: { fontWeight: 800, color: "#92400e" } }, "Falta por pagar"),
         E("span", { style: { fontWeight: 900, color: C.rojo } }, RD(saldo))),
       recDe ? E("div", { style: { fontSize: 11.5, color: C.grisd, marginTop: 4 } },
-        "\u{1F4C5} Quedaron en que le recordar\xEDamos el " + recDe) : null),
+        "\u{1F4C5} Quedaron en que le recordar\xEDamos el " + recDe) : null,
+      ed.editada && ed.diferencia !== 0 ? E("div", { style: { fontSize: 11.5, color: "#92400e", marginTop: 4, fontWeight: 700 } },
+        "Incluye los cambios de esta edici\xF3n (" + (ed.diferencia > 0 ? "+ " : "\u2212 ") + RD(Math.abs(ed.diferencia)) +
+        "). Antes: " + RD(totalGuardado) + ".") : null),
 
     E("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
       [["total", "Pag\xF3 todo (" + RD(saldo) + ")"], ["abono", "\u{1F91D} Abon\xF3 una parte"]].map((op) =>
@@ -5301,6 +5450,19 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
       E("label", { style: COBRO_LABEL }, "\xBFC\xF3mo pag\xF3?"),
       E("select", { value: forma, onChange: (e) => setForma(e.target.value), style: COBRO_INPUT },
         ...opcionesMetodoPago("efectivo", forma))),
+
+    esDeOtroDia ? E("div", { style: { background: "#fff", border: "1.5px solid " + (fechaPago ? "#fed7aa" : C.rojo),
+      borderRadius: 8, padding: "9px 12px" } },
+      E("label", { style: COBRO_LABEL }, "\u{1F4C5} \xBFCu\xE1ndo pag\xF3? La factura es del " + fechaFactura),
+      E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
+        [["hoy", "Hoy (" + hoy() + ")"], ["factura", "El d\xEDa de la factura (" + fechaFactura + ")"], ["otra", "Otra fecha"]].map((op) =>
+          E("button", { key: op[0], onClick: () => setCuando(op[0]),
+            style: { background: cuando === op[0] ? "#92400e" : "#fff", color: cuando === op[0] ? "#fff" : "#92400e",
+              border: "1.5px solid #d97706", borderRadius: 8, padding: "7px 11px", fontSize: 12, fontWeight: 800, cursor: "pointer" } }, op[1]))),
+      cuando === "otra" ? E("input", { type: "date", value: fechaOtra, min: fechaFactura, max: hoy(),
+        onChange: (e) => setFechaOtra(e.target.value), style: Object.assign({}, COBRO_INPUT, { marginTop: 6 }) }) : null,
+      E("div", { style: { fontSize: 11.5, color: C.grisd, marginTop: 5 } },
+        "El pago entra en la caja de ese d\xEDa. Si el cliente pag\xF3 cuando se le atendi\xF3, elige el d\xEDa de la factura.")) : null,
 
     modo === "abono" ? E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } },
       E("div", { style: { flex: "1 1 150px" } },
@@ -5326,7 +5488,11 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
           RD(Math.max(0, redondeo2(saldo - parseFloat(montoAbono)))))
       : null,
 
-    E("button", { onClick: registrar,
+    ed.editada ? E("div", { style: { background: "#fff", border: "1.5px dashed #d97706", borderRadius: 8,
+      padding: "9px 12px", fontSize: 12.5, fontWeight: 700, color: "#92400e" } },
+      "La devuelta ya cuenta los cambios. Para registrar el pago, primero guarda la factura.") : null,
+
+    ed.editada ? null : E("button", { onClick: registrar,
       style: { background: "#92400e", color: "#fff", border: "none", borderRadius: 8,
         padding: "11px 18px", fontSize: 13.5, fontWeight: 800, cursor: "pointer" } },
       modo === "abono" ? "\u{1F91D} Guardar abono de " + RD(parseFloat(montoAbono) || 0)
@@ -5334,7 +5500,7 @@ function PagoDeFactura({ factura, ventas, setVentas }) {
 
     guardado ? E("div", { style: { background: "#d1fae5", border: "1.5px solid #059669", borderRadius: 8,
       padding: "9px 12px", fontSize: 12.5, fontWeight: 700, color: "#065f46" } },
-      "Guardado: " + RD(guardado.monto) +
+      "Guardado: " + RD(guardado.monto) + (guardado.fecha && guardado.fecha !== hoy() ? " con fecha " + guardado.fecha : "") +
       (guardado.queda > 0 ? " \xB7 queda debiendo " + RD(guardado.queda) : " \xB7 factura saldada")) : null);
 }
 // jsPDF con las fuentes estándar no dibuja emojis: salían como "Ø=Ü>".
@@ -6168,9 +6334,33 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       }
     }
 
+    // El dinero ya pagado (abonos) se reparte entre las ventas que quedan, cada
+    // una hasta su total (22 dic 2026). Antes se quedaba entero en la primera y
+    // las ventas nuevas contaban OTRA VEZ en Caja.
+    const pool = grupoOriginal.reduce((arr, v) => arr.concat(abonosDe(v)), [])
+      .filter((a) => (Number(a && a.monto) || 0) > 0)
+      .sort((a, b) => String(a.fecha || "").localeCompare(String(b.fecha || "")));
+    if (pool.length) {
+      const reparto = repartirAbonosEnVentas(pool, actualizadas.map((v) => v.total));
+      reparto.forEach((abonos, i) => {
+        actualizadas[i] = Object.assign({}, actualizadas[i], { abonos, abonado: abonadoDe({ abonos }) });
+      });
+    }
+
     const idsGrupo = new Set(grupoOriginal.map((x) => String(x.id)));
     setVentas((vs) => [...vs.filter((x) => !idsGrupo.has(String(x.id))), ...actualizadas]);
     if (deleteVenta) aBorrar.forEach((v) => { try { deleteVenta(v.id); } catch {} });
+    // Si aun asi esta visita cuenta mas dinero del que se facturo, se avisa en el
+    // momento y queda en el panel de avisos de Laura.
+    const deMas = cobrosDeMasPorVisita(actualizadas)[0];
+    if (deMas) {
+      avisar("Ojo: en Caja, " + (datos.mascota || "esta factura") + " cuenta " + RD(deMas.entrada) + " cobrados por " +
+        RD(deMas.facturado) + " facturados (" + RD(deMas.deMas) + " de m\xE1s). Revisa los pagos de esta factura.", "error");
+      registrarAvisoPC({ tipo: "venta", titulo: "Posible cobro doble: " + (datos.mascota || "factura") + " (" + (datos.fecha || "") + ")",
+        detalle: "Caja cuenta " + RD(deMas.entrada) + " cobrados y la factura es de " + RD(deMas.facturado) + " (" + RD(deMas.deMas) +
+          " de m\xE1s). Revisa los pagos de la factura antes de cuadrar.",
+        entidad: "doble_cobro", entidad_id: deMas.clave + "|" + deMas.deMas });
+    }
     return true;
   }
   // Borra una factura. Si viene del registro de ventas, borra tambien esas ventas
@@ -7046,7 +7236,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
           )
         )
       )
-    )), /* @__PURE__ */ React.createElement(Input, { label: "Nombre mascota", value: form.mascota, onChange: (v) => setField("mascota", v) }), form.mascota && /* @__PURE__ */ React.createElement("button", { onClick: () => { const c = resumenClientes.find(r => r.mascota.toLowerCase() === form.mascota.toLowerCase()); if (c) setClienteDetalle(c); else avisar("No hay facturas previas para " + form.mascota + " todav\xEDa."); }, style: { background: C.azulL, color: C.azul, border: "1px solid " + C.azul, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, width: "100%" } }, "📋 Ver historial de " + form.mascota), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: form.mascota, clientes, compacto: true }), /* @__PURE__ */ React.createElement(Input, { label: "Propietario", value: form.propietario, onChange: (v) => setField("propietario", v) }), /* @__PURE__ */ React.createElement(Input, { label: "Tel\xE9fono", value: form.telefono, onChange: (v) => setField("telefono", v) })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Factura"), /* @__PURE__ */ React.createElement(Input, { label: "Fecha", type: "date", value: form.fecha, onChange: (v) => setField("fecha", v) }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "M\xE9todo de pago *"), /* @__PURE__ */ React.createElement("select", { value: form.metodoPago || "Efectivo", onChange: (e) => setField("metodoPago", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #1a6b3a", fontSize: 13, fontWeight: 600 } }, ...opcionesMetodoPago("Efectivo", form.metodoPago))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "Estado de pago"), /* @__PURE__ */ React.createElement("select", { value: form.estado || "pagada", onChange: (e) => setField("estado", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #e0e4e8", fontSize: 13, fontWeight: 600, color: form.estado === "pendiente" ? "#dc2626" : "#1a6b3a" } }, /* @__PURE__ */ React.createElement("option", { value: "pagada" }, "\u2705 PAGADA"), /* @__PURE__ */ React.createElement("option", { value: "pendiente" }, "\u23F3 PENDIENTE"))), editandoId && editandoOrig && /* @__PURE__ */ React.createElement(PagoDeFactura, { factura: editandoOrig, ventas, setVentas }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", alignItems: "center", gap: 10 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", id: "itbis", checked: form.itbis, onChange: (e) => setField("itbis", e.target.checked), style: { width: 16, height: 16, cursor: "pointer" } }), /* @__PURE__ */ React.createElement("label", { htmlFor: "itbis", style: { fontSize: 13, cursor: "pointer" } }, "Aplicar ITBIS (18%)")), /* @__PURE__ */ React.createElement(Input, { label: "Notas (opcional)", value: form.notas, onChange: (v) => setField("notas", v) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Servicios / Productos"), form.items.map((item, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "3fr 80px 100px 80px 110px auto", gap: 10, marginBottom: 10, alignItems: "end" } }, /* @__PURE__ */ React.createElement("div", null, i === 0 && /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, color: C.grisd, display: "block", marginBottom: 4 } }, "Descripci\xF3n"), /* @__PURE__ */ React.createElement("div", { style: { position: "relative" } }, /* @__PURE__ */ React.createElement(
+    )), /* @__PURE__ */ React.createElement(Input, { label: "Nombre mascota", value: form.mascota, onChange: (v) => setField("mascota", v) }), form.mascota && /* @__PURE__ */ React.createElement("button", { onClick: () => { const c = resumenClientes.find(r => r.mascota.toLowerCase() === form.mascota.toLowerCase()); if (c) setClienteDetalle(c); else avisar("No hay facturas previas para " + form.mascota + " todav\xEDa."); }, style: { background: C.azulL, color: C.azul, border: "1px solid " + C.azul, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, width: "100%" } }, "📋 Ver historial de " + form.mascota), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: form.mascota, clientes, compacto: true }), /* @__PURE__ */ React.createElement(Input, { label: "Propietario", value: form.propietario, onChange: (v) => setField("propietario", v) }), /* @__PURE__ */ React.createElement(Input, { label: "Tel\xE9fono", value: form.telefono, onChange: (v) => setField("telefono", v) })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Factura"), /* @__PURE__ */ React.createElement(Input, { label: "Fecha", type: "date", value: form.fecha, onChange: (v) => setField("fecha", v) }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "M\xE9todo de pago *"), /* @__PURE__ */ React.createElement("select", { value: form.metodoPago || "Efectivo", onChange: (e) => setField("metodoPago", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #1a6b3a", fontSize: 13, fontWeight: 600 } }, ...opcionesMetodoPago("Efectivo", form.metodoPago))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "Estado de pago"), /* @__PURE__ */ React.createElement("select", { value: form.estado || "pagada", onChange: (e) => setField("estado", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #e0e4e8", fontSize: 13, fontWeight: 600, color: form.estado === "pendiente" ? "#dc2626" : "#1a6b3a" } }, /* @__PURE__ */ React.createElement("option", { value: "pagada" }, "\u2705 PAGADA"), /* @__PURE__ */ React.createElement("option", { value: "pendiente" }, "\u23F3 PENDIENTE"))), editandoId && editandoOrig && /* @__PURE__ */ React.createElement(PagoDeFactura, { factura: editandoOrig, ventas, setVentas, lineasForm: form.items }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", alignItems: "center", gap: 10 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", id: "itbis", checked: form.itbis, onChange: (e) => setField("itbis", e.target.checked), style: { width: 16, height: 16, cursor: "pointer" } }), /* @__PURE__ */ React.createElement("label", { htmlFor: "itbis", style: { fontSize: 13, cursor: "pointer" } }, "Aplicar ITBIS (18%)")), /* @__PURE__ */ React.createElement(Input, { label: "Notas (opcional)", value: form.notas, onChange: (v) => setField("notas", v) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Servicios / Productos"), form.items.map((item, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "3fr 80px 100px 80px 110px auto", gap: 10, marginBottom: 10, alignItems: "end" } }, /* @__PURE__ */ React.createElement("div", null, i === 0 && /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, color: C.grisd, display: "block", marginBottom: 4 } }, "Descripci\xF3n"), /* @__PURE__ */ React.createElement("div", { style: { position: "relative" } }, /* @__PURE__ */ React.createElement(
       "input",
       {
         value: item.descripcion,
@@ -11533,6 +11723,15 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
   const comVetSistema = comAyleinSistema > 0 ? comAyleinSistema : ventasMes.filter((v)=>v.area==="veterinaria").reduce((s,v)=>s+calcComVetD(v),0);
   const comisionesGrm = comGrmSistema;
   const comisionesVet = comVetSistema;
+  // Veterinaria del mes (24 dic 2026, Victor): Aylein y Valentina ya no trabajan
+  // aqui; la doctora es Naylan Perez. Su comision NO es un % del total: es su tarifa
+  // fija por servicio + 5% de la ganancia de los productos que vende (M30), y esa
+  // tarifa vive tras la clave de Nomina. Por eso aqui se muestran sus servicios y lo
+  // vendido, no un monto de comision (el 30% de antes no era lo que se le paga).
+  const lineasVetMes = ventasMes.flatMap((v) => (Array.isArray(v.items) && v.items.length ? v.items : [{ nombre: v.servicio || v.descripcion || "", subtotal: v.total, area: v.area }])
+    .filter((it) => (it.area || v.area) === "veterinaria" && !/cortes[i\u00ED]a/i.test(String(it.nombre || "")))
+    .map((it) => ({ v, nombre: it.nombre || it.servicio || it.descripcion || v.servicio || "", monto: it.subtotal != null && it.subtotal !== "" ? Number(it.subtotal) || 0 : (Number(it.precio) || 0) * (Number(it.qty || it.cantidad) || 1) })));
+  const totalVetMes = lineasVetMes.reduce((s, l) => s + l.monto, 0);
   const pct = Math.min(100, Math.round(totalVentas / PDE * 100));
   const [semanaModal, setSemanaModal] = useState(null);
   const [comisionModal, setComisionModal] = useState(null);
@@ -11751,20 +11950,9 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
       onMouseEnter: (e) => e.currentTarget.style.boxShadow = "0 4px 14px rgba(26,79,160,0.15)",
       onMouseLeave: (e) => e.currentTarget.style.boxShadow = "none"
     },
-    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginBottom: 6 } }, "\u{1FA7A} Aylein \u2014 Veterinaria (30%) ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: C.azul } }, "\xB7 Ver detalle \u2192")),
-    /* @__PURE__ */ React.createElement("div", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 24, color: C.azul, fontWeight: 700, marginBottom: 8 } }, RD(comisionesVet)),
-    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 11, borderTop: `1px solid ${C.azul}30`, paddingTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "\u{1F4CB} Del Excel (sem.1 Marzo)"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700, color: C.azul } }, RD(COM_VET_EXCEL_MARZO))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "\u{1F4BB} Registrados en sistema"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700, color: C.azul } }, RD(comAyleinSistema))))
-  ), /* @__PURE__ */ React.createElement(
-    "div",
-    {
-      onClick: () => setComisionModal("valentina"),
-      style: { background: "#fce7f3", borderRadius: 10, padding: "14px 16px", cursor: "pointer", transition: "box-shadow .15s" },
-      onMouseEnter: (e) => e.currentTarget.style.boxShadow = "0 4px 14px rgba(219,39,119,0.15)",
-      onMouseLeave: (e) => e.currentTarget.style.boxShadow = "none"
-    },
-    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#5a6472", marginBottom: 6 } }, "\u{1FA7A} Dra. Valentina \u2014 Veterinaria (40%) ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#db2777" } }, "\xB7 Ver detalle \u2192")),
-    /* @__PURE__ */ React.createElement("div", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 24, color: "#db2777", fontWeight: 700, marginBottom: 8 } }, RD(comisionesValen)),
-    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 11, borderTop: "1px solid #db277730", paddingTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", color: "#5a6472" } }, /* @__PURE__ */ React.createElement("span", null, "\u{1F4BB} Registrados en sistema"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700, color: "#db2777" } }, RD(comValenSistema))))
+    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginBottom: 6 } }, "\u{1FA7A} Dra. Naylan P\xE9rez \u2014 Veterinaria ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: C.azul } }, "\xB7 Ver detalle \u2192")),
+    /* @__PURE__ */ React.createElement("div", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 24, color: C.azul, fontWeight: 700, marginBottom: 8 } }, lineasVetMes.length, lineasVetMes.length === 1 ? " servicio" : " servicios"),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 11, borderTop: `1px solid ${C.azul}30`, paddingTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "\u{1F4B5} Vendido en veterinaria"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700, color: C.azul } }, RD(totalVetMes))), /* @__PURE__ */ React.createElement("div", { style: { color: C.grisd } }, "Su comisi\xF3n (tarifa por servicio + 5% de la ganancia de lo que vende) se calcula y se paga en N\xF3mina."))
   ), /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 8, padding: "10px 14px", fontSize: 12, color: C.grisd } }, "\u{1F4A1} Las comisiones del Excel se actualizan cada vez que subas un archivo nuevo. Las del sistema se calculan en tiempo real desde las ventas que registres."))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 15, marginBottom: 14 } }, "\u26A1 Alertas del mes"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, (() => { const histPrev = Object.values(HISTORICO).slice(-2)[0]; const vetPrev = histPrev?.vet || 34550; const vetMeta = Math.round(PDE * 0.23); return vet < vetMeta && /* @__PURE__ */ React.createElement("div", { style: { background: C.rojoL, borderRadius: 8, padding: "10px 12px", fontSize: 12, borderLeft: `3px solid ${C.rojo}` } }, /* @__PURE__ */ React.createElement("strong", { style: { color: C.rojo } }, "\u{1FA7A} Veterinaria baja:"), " Solo ", RD(vet), ". Mes anterior: ", RD(vetPrev), ". Activar consultas urgente."); })(), (() => { const histPrev = Object.values(HISTORICO).slice(-2)[0]; const farPrev = histPrev?.far || 23483; const farMeta = Math.round(PDE * 0.20); return far < farMeta && /* @__PURE__ */ React.createElement("div", { style: { background: C.naranjaL, borderRadius: 8, padding: "10px 12px", fontSize: 12, borderLeft: `3px solid ${C.naranja}` } }, /* @__PURE__ */ React.createElement("strong", { style: { color: C.naranja } }, "\u{1F48A} Farmacia baja:"), " Solo ", RD(far), ". Mes anterior: ", RD(farPrev), ". \xBFHay Nexgard en stock?"); })(), totalVentas >= PDE && /* @__PURE__ */ React.createElement("div", { style: { background: C.verdeL, borderRadius: 8, padding: "10px 12px", fontSize: 12, borderLeft: `3px solid ${C.verde}` } }, /* @__PURE__ */ React.createElement("strong", { style: { color: C.verde } }, "\u2705 Meta alcanzada!"), " Superaste ", RD(PDE), " este mes. \u{1F389}"), grm > 0 && /* @__PURE__ */ React.createElement("div", { style: { background: C.azulL, borderRadius: 8, padding: "10px 12px", fontSize: 12, borderLeft: `3px solid ${C.azul}` } }, /* @__PURE__ */ React.createElement("strong", { style: { color: C.azul } }, "\u{1F4CA} Ticket promedio grooming:"), " ", RD(Math.round(grm / (ventasMes.filter((v) => v.area === "grooming").length || 1))), " por servicio este mes."), vet >= 1e4 && far >= 1e4 && totalVentas < PDE && /* @__PURE__ */ React.createElement("div", { style: { background: C.goldL, borderRadius: 8, padding: "10px 12px", fontSize: 12, borderLeft: `3px solid ${C.gold}` } }, /* @__PURE__ */ React.createElement("strong", { style: { color: C.gold } }, "\u{1F3AF} Buen ritmo:"), " Faltan ", RD(PDE - totalVentas), " para el punto de equilibrio (", RD(PDE), ").")))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 15 } }, "\u{1F550} \xDAltimas transacciones del mes"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => window.location.reload(), style: { background: "none", border: "1.5px solid #9ca3af", color: "#9ca3af", borderRadius: 20, padding: "4px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer" } }, "\ud83d\udd04 Actualizar"), /* @__PURE__ */ React.createElement("button", { onClick: () => setTab("ventas"), style: {
     background: "none",
     border: `1.5px solid ${C.verde}`,
@@ -11907,7 +12095,7 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
         },
         onClick: (e) => e.stopPropagation()
       },
-      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 20, fontWeight: 700 } }, comisionModal === "grooming" ? "\u{1F415} Comisiones Alexander \u2014 Grooming" : "\u{1FA7A} Comisiones Aylein \u2014 Veterinaria"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginTop: 2 } }, "Mes actual \xB7 ventas registradas en sistema")), /* @__PURE__ */ React.createElement(
+      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 20, fontWeight: 700 } }, comisionModal === "grooming" ? "\u{1F415} Comisiones Alexander \u2014 Grooming" : "\u{1FA7A} Dra. Naylan P\xE9rez \u2014 Veterinaria"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginTop: 2 } }, "Mes actual \xB7 ventas registradas en sistema")), /* @__PURE__ */ React.createElement(
         "button",
         {
           onClick: () => setComisionModal(null),
@@ -11916,6 +12104,22 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
         "\u2715"
       )),
       (() => {
+        if (comisionModal === "veterinaria") {
+          const E = React.createElement;
+          return E(React.Fragment, null,
+            E("div", { style: { background: C.azulL, borderRadius: 10, padding: "14px 16px", marginBottom: 16, textAlign: "center" } },
+              E("div", { style: { fontSize: 12, color: C.grisd } }, "Vendido en veterinaria este mes"),
+              E("div", { style: { fontFamily: FUENTE, letterSpacing: "-0.02em", fontSize: 28, fontWeight: 700, color: C.azul } }, RD(totalVetMes)),
+              E("div", { style: { fontSize: 12, color: C.grisd } }, lineasVetMes.length, lineasVetMes.length === 1 ? " servicio" : " servicios")),
+            E("div", { style: { background: "#f8f9fa", borderRadius: 8, padding: "10px 12px", fontSize: 12, color: C.grisd, marginBottom: 14 } },
+              "La comisi\xF3n de la Dra. Naylan es su tarifa fija por cada servicio + el 5% de la ganancia de los productos que vende. Se calcula en N\xF3mina (con la clave) y se paga con la 2da quincena.",
+              setTab && E("div", { style: { marginTop: 8 } }, E("button", { onClick: () => { setComisionModal(null); setTab("nomina"); }, style: { background: C.azul, color: "#fff", border: "none", borderRadius: 8, padding: "7px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer" } }, "Ver su comisi\xF3n en N\xF3mina \u2192"))),
+            lineasVetMes.length > 0 ? E("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+              [...lineasVetMes].sort((a, b2) => String(b2.v.fecha || "").localeCompare(String(a.v.fecha || ""))).map((l, i) => E("div", { key: i, style: { display: "flex", justifyContent: "space-between", alignItems: "center", background: "#f8f9fa", borderRadius: 8, padding: "9px 12px", fontSize: 13 } },
+                E("div", null, E("div", { style: { fontWeight: 600 } }, l.v.cliente || "\u2014"), E("div", { style: { fontSize: 11, color: C.grisd } }, l.v.fecha, " \xB7 ", l.nombre || "\u2014")),
+                E("strong", { style: { color: C.azul } }, RD(l.monto)))))
+              : E("div", { style: { textAlign: "center", color: C.grisd, fontSize: 13, padding: "16px 0" } }, "No hay servicios de veterinaria este mes."));
+        }
         const color = comisionModal === "grooming" ? C.verde : comisionModal === "valentina" ? "#db2777" : C.azul;
         const ventasCom = comisionModal === "valentina"
           ? ventasMes.filter((v) => v.area === "veterinaria" && (v.recibidopor || v.recibidoPor || "").toLowerCase().includes("valentina") && (v.comision || 0) > 0)
@@ -12742,6 +12946,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     if (!(await exigirCajaAbierta(fecha))) return;
     if (fecha > hoy()) return avisar("⚠️ No puedes registrar ventas con fecha futura. Selecciona la fecha correcta.");
     if (items.length === 0) return avisar("Agrega al menos un servicio o producto");
+    if (!servicioPor) return avisar("Escoge qui\xE9n vendi\xF3 (\"Vendido por\"). El 5% de los productos es de esa persona.");
     // Sin telefono no se le puede cobrar un pendiente ni recordarle que vuelva.
     // Casi la mitad de la base quedo sin numero y con eso se perdio media
     // cartera: se pide aqui, el unico momento en que el cliente esta delante.
@@ -12852,7 +13057,8 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     setAbonoRecibido("");
     setFechaRecordatorio("");
     setCobradoPor("e4");
-    setServicioPor("e1");
+    // En veterinaria/farmacia la proxima venta vuelve a preguntar quien vendio.
+    setServicioPor(tipoItem === "grooming" ? "e1" : "");
     enviarASheet(nueva);
     // Auto-crear seguimiento si es consulta veterinaria
     if (area === "veterinaria" && descripcion.toLowerCase().includes("consulta") && typeof setSeguimientos === "function") {
@@ -13148,7 +13354,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       /* Selector 2: Servicio dado por — quien realizó el servicio */
       /* @__PURE__ */ React.createElement("div", { style:{ display:"flex", flexDirection:"column", gap:4 }},
         /* @__PURE__ */ React.createElement("label", { style:{ fontSize:11, fontWeight:700, color:C.grisd, textTransform:"uppercase", letterSpacing:1 }},
-          tipoItem === "grooming" ? "\u2702\uFE0F Groomer" : tipoItem === "veterinaria" ? "\uD83E\uDE7A Veterinaria" : "\uD83D\uDC64 Vendido por"
+          tipoItem === "grooming" ? "\u2702\uFE0F Groomer" : "\uD83D\uDC64 Vendido por"
         ),
         /* @__PURE__ */ React.createElement("select", {
           value: servicioPor,
@@ -13157,15 +13363,18 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
         },
           tipoItem === "grooming" && /* @__PURE__ */ React.createElement("option", { value:"e1" }, "\u2702\uFE0F Alexander"),
           (tipoItem === "veterinaria" || tipoItem === "farmacia") && /* @__PURE__ */ React.createElement(React.Fragment, null,
+            /* @__PURE__ */ React.createElement("option", { value:"" }, "\u2014 \xBFQui\xE9n vendi\xF3? \u2014"),
             /* @__PURE__ */ React.createElement("option", { value:"e6" }, "\uD83E\uDE7A Dra. Naylan")
           ),
-          tipoItem === "farmacia" && /* @__PURE__ */ React.createElement(React.Fragment, null,
+          (tipoItem === "veterinaria" || tipoItem === "farmacia") && /* @__PURE__ */ React.createElement(React.Fragment, null,
             /* @__PURE__ */ React.createElement("option", { value:"e1" }, "\u2702\uFE0F Alexander"),
             /* @__PURE__ */ React.createElement("option", { value:"e4" }, "\uD83D\uDCCB Laura"),
             /* @__PURE__ */ React.createElement("option", { value:"e3" }, "\uD83D\uDC3E Leydeli"),
             /* @__PURE__ */ React.createElement("option", { value:"ev" }, "\uD83D\uDC51 Victor")
           )
-        )
+        ),
+        (tipoItem === "veterinaria" || tipoItem === "farmacia") && /* @__PURE__ */ React.createElement("div", { style:{ fontSize:11, color:C.grisd, maxWidth:260, lineHeight:1.35 }},
+          "El 5% de los productos es de quien vendi\xF3 (Naylan o Alexander; Laura y Victor no ganan comisi\xF3n). Los servicios van a quien tiene la tarifa.")
       )
     ), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, position: "relative", minWidth: 220 } }, /* @__PURE__ */ React.createElement(
     Input,
@@ -13278,8 +13487,10 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     setServId(v === "grooming" ? (tarifasGrooming[0]?.id || "g1") : (tarifasVet[0]?.id || "v1"));
     setDescPct(0);
     if (v === "grooming") setServicioPor("e1");
-    else if (v === "veterinaria") setServicioPor("e2");
-    else if (v === "farmacia") setServicioPor("e4");
+    // Veterinaria y farmacia (24 dic 2026, Victor): quien VENDIO se escoge a mano
+    // (a veces vende la doctora, a veces quien esta en caja: Laura o Victor), porque
+    // el 5% de los productos es de quien vendio. Si ya estaba escogido, se respeta.
+    else if (v === "veterinaria" || v === "farmacia") setServicioPor((p) => ["e6", "e1", "e4", "e3", "ev"].includes(p) && tipoItem !== "grooming" ? p : "");
   }, style: {
     padding: "7px 16px",
     borderRadius: 20,
@@ -16535,28 +16746,30 @@ function imprimirReceta(h, cliente) {
   setTimeout(() => win.print(), 400);
 }
 // ─────────────────────────────────────────────────────────────────────────────
-// RESULTADOS DE LABORATORIO (hemograma) · M21
+// RESULTADOS DE LABORATORIO (hemograma) · M21, cambiado el 24 dic 2026
 //
-// REGLA DE ORO: los resultados NO se leen, NO se transcriben y NO se tocan. El
-// documento del laboratorio (la foto, o las paginas del PDF) se usa como IMAGEN
-// y se le pone alrededor la marca de PetColinas. Cada numero queda exactamente
-// como lo imprimio el laboratorio, porque son sus mismos pixeles.
+// REGLA DE VICTOR (24 dic 2026, cambia la de oct): el hemograma que se entrega
+// al cliente sale en una hoja 100% PetColinas (logo, colores, paciente y dueño
+// tomados del SISTEMA) y con RANGOS DE PERRO, no los del laboratorio (Referencia
+// imprime rangos de humano). NADA del laboratorio original sale en la hoja: ni su
+// nombre, ni su logo, ni sus rangos, ni sus notas.
 //
-// Una primera version leia el documento (OCR / texto del PDF) y reescribia los
-// valores: al probarla con una foto cambio resultados. Se elimino por completo.
-//
-// Lo unico que se hace sobre la imagen: recortar el fondo, CUBRIR el logo del
-// laboratorio con un recuadro, y (opcional) teñir el texto de azul marino. El
-// resto del documento — nombre del laboratorio, direccion, firma, notas — se
-// conserva tal cual.
+// Como se cuida que ningun valor cambie (en oct 2026 una lectura por OCR/IA de
+// una FOTO cambio resultados y se elimino):
+//  - De un PDF solo se usa su CAPA DE TEXTO (pdf.js getTextContent). Cada numero
+//    se copia como cadena, tal cual, sin redondear ni convertir.
+//  - NUNCA OCR ni IA. Una foto o un PDF escaneado (sin texto) no se lee: el
+//    personal escribe los valores mirando el original.
+//  - Cada valor se muestra al lado del documento original, con el renglon del PDF
+//    del que salio, y hay que marcar "Compare cada valor" antes de generar.
 // ─────────────────────────────────────────────────────────────────────────────
 const LAB_COLORES = {
   naranja: [240, 138, 28], marino: [18, 31, 56], turquesa: [42, 163, 184],
   gris: [90, 100, 114], claro: [244, 247, 249]
 };
 
-// jsPDF con fuentes estandar solo dibuja Latin-1: lo demas sale como basura. Solo
-// se usa para los textos de PetColinas (cabecera y pie), nunca para resultados.
+// jsPDF con fuentes estandar solo dibuja Latin-1: lo demas sale como basura.
+// Se usa para todo texto de la hoja PetColinas (los valores son numeros: no cambian).
 const latinPDF = (t) => sinEmoji(String(t == null ? "" : t))
   .replace(/[–—]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
   .replace(/[^\x00-\xFF]/g, "?");
@@ -16595,7 +16808,7 @@ function cargarPdfjsLab() {
 const cargarImagenLab = (url) => new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => no(new Error("No se pudo abrir la imagen")); im.src = url; });
 
 // El documento como una lista de imagenes (una por pagina). Para un PDF se dibuja
-// cada pagina tal como se ve; para una foto, la foto. No se lee ni un caracter.
+// cada pagina tal como se ve; para una foto, la foto. Es solo para COMPARAR en pantalla.
 async function paginasDeArchivo(file) {
   const out = [];
   if (file.type === "application/pdf") {
@@ -16624,41 +16837,198 @@ async function paginasDeArchivo(file) {
   return out;
 }
 
-// Lo unico que se le hace a una pagina: recortar, cubrir recuadros con blanco y,
-// si se pide, teñir. `ed.crop` y `ed.cubrir` van en fracciones (0 a 1) de la
-// pagina completa, asi no dependen del tamaño en pantalla.
-async function componerPaginaLab(pag, ed, tenir) {
-  const im = await cargarImagenLab(pag.url);
-  const c = (ed && ed.crop) || { x: 0, y: 0, w: 1, h: 1 };
-  const sx = Math.round(c.x * im.width), sy = Math.round(c.y * im.height);
-  const sw = Math.max(1, Math.round(c.w * im.width)), sh = Math.max(1, Math.round(c.h * im.height));
-  const cv = document.createElement("canvas"); cv.width = sw; cv.height = sh;
-  const cx = cv.getContext("2d");
-  cx.drawImage(im, sx, sy, sw, sh, 0, 0, sw, sh);
-  if (tenir) {
-    // Duotono: negro -> azul marino, blanco -> blanco. Cada pixel conserva su
-    // luminosidad, asi que los trazos (los numeros) no cambian de forma.
-    const d = cx.getImageData(0, 0, sw, sh), p = d.data, K = LAB_COLORES.marino;
-    for (let i = 0; i < p.length; i += 4) {
-      const t = (0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]) / 255;
-      p[i] = K[0] + (255 - K[0]) * t; p[i + 1] = K[1] + (255 - K[1]) * t; p[i + 2] = K[2] + (255 - K[2]) * t;
-    }
-    cx.putImageData(d, 0, 0);
-  }
-  cx.fillStyle = "#ffffff";
-  ((ed && ed.cubrir) || []).forEach((r) => {
-    cx.fillRect(Math.round(r.x * im.width) - sx, Math.round(r.y * im.height) - sy, Math.round(r.w * im.width), Math.round(r.h * im.height));
+// Rangos normales de PERRO adulto. Fuente: Manual Merck de Veterinaria (tabla de
+// hemograma); el RDW no esta en Merck y sale de la Universidad de Cornell. Para
+// otras especies no hay rangos cargados (Victor decide cuales): la hoja sale sin
+// rango y lo dice.
+const LAB_RANGOS_FUENTE = "Manual Merck de Veterinaria (RDW: Universidad de Cornell)";
+const LAB_ANALITOS = [
+  { clave: "hb", nombre: "Hemoglobina", grupo: "Serie roja", unidad: "g/dL", perro: [11.9, 18.9], alias: [/^HEMOGLOBINA\b/, /^HGB\b/, /^HB\b/] },
+  { clave: "hto", nombre: "Hematocrito", grupo: "Serie roja", unidad: "%", perro: [35, 57], alias: [/^HEMATOCRITO\b/, /^HCT\b/, /^HTO\b/, /^PCV\b/] },
+  { clave: "gr", nombre: "Glóbulos rojos", grupo: "Serie roja", unidad: "x10^6/µL", perro: [4.95, 7.87], alias: [/^G\.?\s*ROJOS\b/, /^GLOBULOS ROJOS\b/, /^ERITROCITOS\b/, /^HEMATIES\b/, /^RBC\b/] },
+  { clave: "vcm", nombre: "VCM", grupo: "Serie roja", unidad: "fL", perro: [66, 77], alias: [/^VCM\b/, /^MCV\b/] },
+  { clave: "hcm", nombre: "HCM", grupo: "Serie roja", unidad: "pg", perro: [21.0, 26.2], alias: [/^HCM\b/, /^MCH\b/] },
+  { clave: "chcm", nombre: "CHCM", grupo: "Serie roja", unidad: "g/dL", perro: [32.0, 36.3], alias: [/^CHCM\b/, /^MCHC\b/] },
+  { clave: "rdw", nombre: "RDW", grupo: "Serie roja", unidad: "%", perro: [10.6, 14.3], alias: [/^RDW\b/] },
+  { clave: "gb", nombre: "Glóbulos blancos", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [5.0, 14.1], alias: [/^G\.?\s*BLANCOS\b/, /^GLOBULOS BLANCOS\b/, /^LEUCOCITOS\b/, /^WBC\b/] },
+  { clave: "neut_pct", dif: "neut", modo: "pct", nombre: "Neutrófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [58, 85] },
+  { clave: "neut_abs", dif: "neut", modo: "abs", nombre: "Neutrófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [2.9, 12.0] },
+  { clave: "band_pct", dif: "band", modo: "pct", nombre: "Bandas (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 3] },
+  { clave: "band_abs", dif: "band", modo: "abs", nombre: "Bandas (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 0.45] },
+  { clave: "linf_pct", dif: "linf", modo: "pct", nombre: "Linfocitos (%)", grupo: "Serie blanca", unidad: "%", perro: [8, 21] },
+  { clave: "linf_abs", dif: "linf", modo: "abs", nombre: "Linfocitos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0.4, 2.9] },
+  { clave: "mono_pct", dif: "mono", modo: "pct", nombre: "Monocitos (%)", grupo: "Serie blanca", unidad: "%", perro: [2, 10] },
+  { clave: "mono_abs", dif: "mono", modo: "abs", nombre: "Monocitos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0.1, 1.4] },
+  { clave: "eos_pct", dif: "eos", modo: "pct", nombre: "Eosinófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 9] },
+  { clave: "eos_abs", dif: "eos", modo: "abs", nombre: "Eosinófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 1.3] },
+  { clave: "baso_pct", dif: "baso", modo: "pct", nombre: "Basófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 1] },
+  { clave: "baso_abs", dif: "baso", modo: "abs", nombre: "Basófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 0.14] },
+  { clave: "normo", nombre: "Normoblastos", grupo: "Serie blanca", unidad: "%", perro: null, alias: [/^NORMOBLASTOS\b/, /^ERITROBLASTOS\b/] },
+  { clave: "plaq", nombre: "Plaquetas", grupo: "Plaquetas", unidad: "x10^3/µL", perro: [211, 621], alias: [/^PLAQUETAS\b/, /^PLT\b/, /^TROMBOCITOS\b/] }
+];
+// Las familias del diferencial: el mismo nombre viene en % o en absoluto.
+const LAB_DIFERENCIAL = {
+  neut: [/^NEUTROFILOS\b/, /^SEGMENTADOS\b/, /^NEU\b/],
+  band: [/^BANDAS\b/, /^ABASTONADOS\b/, /^CAYADOS\b/],
+  linf: [/^LINFOCITOS\b/, /^LYM\b/],
+  mono: [/^MONOCITOS\b/, /^MON\b/],
+  eos: [/^EOSINOFILOS\b/, /^EOS\b/],
+  baso: [/^BASOFILOS\b/, /^BAS\b/]
+};
+// Morfologia de los globulos rojos (resultado en palabras: Ligera, Escasos...).
+const LAB_MORFOLOGIA = ["MICROCITOSIS", "MACROCITOSIS", "ANISOCITOSIS", "POIQUILOCITOSIS", "POLICROMASIA",
+  "HIPOCROMIA", "DIANOCITOS", "ESTOMATOCITOS", "ESQUISTOCITOS", "ACANTOCITOS", "EQUINOCITOS", "ESFEROCITOS",
+  "OVALOCITOS", "ELIPTOCITOS", "MACROPLAQUETAS", "AGREGADOS PLAQUETARIOS"];
+
+function normLab(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\s+/g, " ").trim(); }
+
+// Renglones del texto de una pagina de PDF: pdf.js da pedazos con su posicion;
+// se juntan los que estan a la misma altura y se ordenan de izquierda a derecha.
+// Solo se juntan cadenas: no se cambia ni un caracter.
+function agruparRenglonesPDF(items) {
+  const xs = (items || []).filter((it) => it && typeof it.str === "string" && it.str.trim())
+    .map((it) => ({ s: it.str, x: it.transform[4], y: it.transform[5] }))
+    .sort((a, b) => b.y - a.y || a.x - b.x);
+  const filas = [];
+  xs.forEach((it) => {
+    const f = filas.find((r) => Math.abs(r.y - it.y) <= 2.5);
+    if (f) f.items.push(it); else filas.push({ y: it.y, items: [it] });
   });
-  return { url: cv.toDataURL("image/jpeg", 0.93), w: sw, h: sh };
+  return filas.sort((a, b) => b.y - a.y)
+    .map((f) => f.items.sort((a, b) => a.x - b.x).map((i) => i.s.trim()).join(" ").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
 }
 
-// El PDF PetColinas: cabecera con logo y colores, datos del PACIENTE tomados del
-// sistema (no del documento), la pagina del laboratorio tal cual, y un pie que
-// dice de quien es el informe.
-function generarLabPDFDoc(paginas, meta, logo) {
+// El texto de un PDF, renglon por renglon. Una foto, o un PDF escaneado, no tiene
+// texto: devuelve [] y el personal escribe los valores. NUNCA se hace OCR.
+async function lineasDeTextoPDF(file) {
+  if (!file || file.type !== "application/pdf") return [];
+  const pdfjs = await cargarPdfjsLab();
+  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const out = [];
+  for (let n = 1; n <= Math.min(pdf.numPages, LAB_MAX_PAGINAS); n++) {
+    const tc = await (await pdf.getPage(n)).getTextContent();
+    agruparRenglonesPDF(tc.items).forEach((l) => out.push(l));
+  }
+  return out;
+}
+
+// Pasa los renglones del PDF a valores del hemograma. Cada valor es la CADENA
+// del PDF tal cual (el primer numero despues del nombre de la prueba) y guarda el
+// renglon de donde salio, para que el personal lo compare. Solo lo que el PDF trae.
+function valoresDeTextoLab(lineas) {
+  const L = (lineas || []).map((raw) => ({ raw: String(raw), n: normLab(raw) }));
+  const valores = {};
+  const esRotulo = (n) => LAB_ANALITOS.some((a) => (a.alias || []).some((r) => r.test(n))) ||
+    Object.values(LAB_DIFERENCIAL).some((rs) => rs.some((r) => r.test(n))) || LAB_MORFOLOGIA.some((m) => n.startsWith(m));
+  const numeroTras = (resto) => { const m = resto.match(/(?:^|[\s(:])(\d+(?:[.,]\d+)?)(?![\d.,]*[A-Z])/); return m ? m[1] : ""; };
+  L.forEach((ln, i) => {
+    // Dos o mas rotulos en un mismo renglon (dos columnas): no se adivina.
+    let def = null, m = null;
+    for (const a of LAB_ANALITOS) {
+      if (!a.alias) continue;
+      for (const r of a.alias) { const x = ln.n.match(r); if (x) { def = a; m = x; break; } }
+      if (def) break;
+    }
+    if (!def) {
+      for (const [fam, rs] of Object.entries(LAB_DIFERENCIAL)) {
+        const r = rs.find((q) => q.test(ln.n)); if (!r) continue;
+        m = ln.n.match(r);
+        const resto = ln.n.slice(m[0].length);
+        const sig = L[i + 1] && !esRotulo(L[i + 1].n) ? L[i + 1].n : "";
+        let modo;
+        if (/^\s*\(?\s*#|^\s*\(?\s*ABS/.test(resto)) modo = "abs";
+        else if (/^\s*\(\s*%/.test(resto)) modo = "pct";
+        else if (/10\s*\^\s*[39]|10E[39]|\/\s*[µU]L|\/MM3|X\s*10/.test(resto + " " + sig)) modo = "abs";
+        else modo = "pct";
+        def = LAB_ANALITOS.find((a) => a.dif === fam && a.modo === modo);
+        break;
+      }
+    }
+    if (def && m) {
+      if (valores[def.clave]) return;
+      const v = numeroTras(ln.n.slice(m[0].length));
+      if (v) valores[def.clave] = { valor: v, linea: ln.raw };
+      return;
+    }
+    const morf = LAB_MORFOLOGIA.find((w) => ln.n === w || ln.n.startsWith(w + " "));
+    if (morf) {
+      const clave = "morf_" + morf.toLowerCase().replace(/\s+/g, "_");
+      if (valores[clave]) return;
+      const palabras = ln.raw.trim().split(/\s+/), nw = morf.split(" ").length;
+      const v = palabras.slice(nw).join(" ").trim();
+      if (v) valores[clave] = { valor: v, linea: ln.raw, morfologia: morf, texto: true };
+    }
+  });
+  const todo = L.map((x) => x.n).join("\n");
+  const fm = todo.match(/COLECCION:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/) || todo.match(/FECHA DE (?:TOMA|MUESTRA|RECOLECCION):?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  const em = todo.match(/EDAD:?\s*(\d+\s*(?:DIAS?|SEMANAS?|MES(?:ES)?|ANOS?))/);
+  const nm = todo.match(/NAC\.?:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+  const especie = /\(CANINO\)|ESPECIE:?\s*CANIN|\bCANINO\b|\bPERRO\b/.test(todo) ? "perro" : (/\(FELINO\)|\bFELINO\b|\bGATO\b/.test(todo) ? "gato" : "");
+  return { valores, fecha: fm ? fm[1] : "", edad: em ? em[1] : "", nacimiento: nm ? nm[1] : "", especie };
+}
+
+// dd/mm/aaaa -> aaaa-mm-dd (para el campo de fecha); vacio si no se entiende.
+function fechaISODeLab(t) { const m = String(t || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0") : ""; }
+function fechaDMYLab(iso) { const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + "/" + m[2] + "/" + m[1] : String(iso || ""); }
+
+// Alto / Bajo / Normal contra el rango de perro. Sin rango o sin numero: "".
+function estadoLab(valor, rango) {
+  if (!rango) return "";
+  const v = parseFloat(String(valor == null ? "" : valor).replace(",", "."));
+  if (!isFinite(v)) return "";
+  if (v < rango[0]) return "Bajo";
+  if (v > rango[1]) return "Alto";
+  return "Normal";
+}
+function rangoTextoLab(r) { return r ? String(r[0]) + " - " + String(r[1]) : ""; }
+
+// Meses de edad desde "2 meses", "3 años", "Menos de 1 mes"... (null si no se sabe).
+function mesesDeEdadLab(edad) {
+  const t = normLab(edad);
+  if (!t) return null;
+  if (/MENOS DE 1 MES/.test(t)) return 0;
+  let meses = 0, hay = false;
+  const a = t.match(/(\d+)\s*ANOS?/); if (a) { meses += 12 * +a[1]; hay = true; }
+  const m = t.match(/(\d+)\s*MES(?:ES)?/); if (m) { meses += +m[1]; hay = true; }
+  const s = t.match(/(\d+)\s*SEMANAS?/); if (s) { meses += +s[1] / 4.35; hay = true; }
+  const d = t.match(/(\d+)\s*DIAS?/); if (d) { meses += +d[1] / 30.4; hay = true; }
+  return hay ? meses : null;
+}
+function esPerroLab(especieCliente, especieDoc) {
+  const e = normLab(especieCliente);
+  if (e) return /PERR|CANIN/.test(e);
+  return especieDoc === "perro";
+}
+
+// Las filas que salen en la hoja, en el orden del hemograma: solo las que tienen
+// valor. `valores` = { clave: "cadena" }.
+function filasHemograma(valores, conRangos) {
+  const out = [];
+  LAB_ANALITOS.forEach((a) => {
+    const v = String((valores && valores[a.clave]) || "").trim();
+    if (!v) return;
+    const rango = conRangos ? a.perro : null;
+    out.push({ clave: a.clave, nombre: a.nombre, grupo: a.grupo, valor: v, unidad: a.unidad, rango, estado: estadoLab(v, rango) });
+  });
+  Object.keys(valores || {}).filter((k) => k.startsWith("morf_")).forEach((k) => {
+    const v = String(valores[k] || "").trim();
+    if (!v) return;
+    const nom = k.slice(5).replace(/_/g, " ");
+    out.push({ clave: k, nombre: nom.charAt(0).toUpperCase() + nom.slice(1), grupo: "Morfología de los glóbulos rojos", valor: v, unidad: "", rango: null, estado: "", texto: true });
+  });
+  return out;
+}
+
+// La hoja PetColinas del hemograma: cabecera con logo y colores, paciente y dueño
+// del SISTEMA, tabla con el rango de perro y Alto/Bajo/Normal, y pie PetColinas.
+// Nada del laboratorio: ni su nombre, ni su logo, ni sus rangos, ni sus notas.
+function generarHemogramaPDFDoc(filas, meta, logo) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-  const K = LAB_COLORES, W = 210, M = 12, TOPE = 52, BASE = 278;
+  const K = LAB_COLORES, W = 210, M = 12;
+  const COLOR = { Alto: [192, 57, 43], Bajo: [26, 79, 160], Normal: [26, 107, 58] };
+  const X = { prueba: M + 3, resultado: 88, estado: 114, rango: 138, unidad: 170 };
   const cabecera = () => {
     doc.setFillColor(...K.marino); doc.rect(0, 0, W, 34, "F");
     doc.setFillColor(...K.naranja); doc.rect(0, 34, W, 2.2, "F");
@@ -16672,38 +17042,78 @@ function generarLabPDFDoc(paginas, meta, logo) {
       doc.setTextColor(...K.naranja); doc.text("Pet", M, 17);
       const wPet = doc.getTextWidth("Pet");
       doc.setTextColor(255, 255, 255); doc.text("Colinas", M + wPet, 17);
-      doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(200, 215, 230);
-      doc.text("Veterinaria · Plaza Las Colinas, Santo Domingo Oeste", M, 24);
-      doc.text("Tel: 809-752-6806 · petcolinasrd@gmail.com", M, 29);
     }
     doc.setTextColor(255, 255, 255); doc.setFont("helvetica", "bold"); doc.setFontSize(15);
     doc.text("RESULTADOS DE HEMOGRAMA", W - M, 15, { align: "right" });
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(200, 215, 230);
-    doc.text(latinPDF("Fecha: " + (meta.fecha || "")), W - M, 22, { align: "right" });
+    doc.text(latinPDF("Fecha de la muestra: " + fechaDMYLab(meta.fecha)), W - M, 22, { align: "right" });
   };
-  const franja = () => {
-    doc.setFillColor(...K.claro); doc.rect(M, 41, W - 2 * M, 8, "F");
-    doc.setFillColor(...K.naranja); doc.rect(M, 41, 1.6, 8, "F");
-    doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...K.marino);
-    const partes = ["Paciente: " + (meta.paciente || "-"), meta.propietario ? "Propietario: " + meta.propietario : ""].filter(Boolean).join("   \u00B7   ");
-    doc.text(latinPDF(partes), M + 5, 46.2);
+  const paciente = () => {
+    doc.setFillColor(...K.claro); doc.rect(M, 41, W - 2 * M, 14, "F");
+    doc.setFillColor(...K.naranja); doc.rect(M, 41, 1.6, 14, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...K.marino);
+    doc.text(latinPDF(["Paciente: " + (meta.paciente || "-"), meta.propietario ? "Propietario: " + meta.propietario : ""].filter(Boolean).join("   \u00B7   ")), M + 5, 46.5);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
+    const datos = [meta.especie ? "Especie: " + meta.especie : "", meta.sexo ? "Sexo: " + meta.sexo : "", meta.edad ? "Edad: " + meta.edad : "",
+      meta.nacimiento ? "Fecha de nacimiento: " + meta.nacimiento : ""].filter(Boolean).join("  \u00B7  ");
+    if (datos) doc.text(latinPDF(datos), M + 5, 52);
   };
-  paginas.forEach((pg, i) => {
-    if (i > 0) doc.addPage();
-    cabecera(); franja();
-    const maxW = W - 2 * M, maxH = BASE - TOPE;
-    const k = Math.min(maxW / pg.w, maxH / pg.h), w = pg.w * k, h = pg.h * k, x = (W - w) / 2;
-    doc.addImage(pg.url, "JPEG", x, TOPE, w, h);
-    doc.setDrawColor(...K.turquesa); doc.setLineWidth(0.5); doc.rect(x, TOPE, w, h);
+  const encabezadoTabla = (y) => {
+    doc.setFillColor(...K.marino); doc.rect(M, y, W - 2 * M, 7, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(255, 255, 255);
+    doc.text("PRUEBA", X.prueba, y + 4.8); doc.text("RESULTADO", X.resultado, y + 4.8); doc.text("ESTADO", X.estado, y + 4.8);
+    doc.text(meta.conRangos ? "RANGO PERRO" : "RANGO", X.rango, y + 4.8); doc.text("UNIDADES", X.unidad, y + 4.8);
+    return y + 7;
+  };
+  const nuevaPagina = () => { doc.addPage(); cabecera(); paciente(); return encabezadoTabla(60); };
+  cabecera(); paciente();
+  let y = encabezadoTabla(60), grupo = null, par = false;
+  (filas || []).forEach((f) => {
+    if (f.grupo !== grupo) {
+      if (y > 262) y = nuevaPagina();
+      grupo = f.grupo; par = false;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(...K.turquesa);
+      doc.text(latinPDF(grupo), X.prueba, y + 5); y += 7;
+    }
+    if (y > 268) y = nuevaPagina();
+    if (par) { doc.setFillColor(248, 250, 251); doc.rect(M, y, W - 2 * M, 6, "F"); }
+    par = !par;
+    const fuera = f.estado === "Alto" || f.estado === "Bajo";
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...K.marino);
+    doc.text(latinPDF(f.nombre), X.prueba, y + 4.2);
+    doc.setFont("helvetica", fuera ? "bold" : "normal");
+    if (fuera) doc.setTextColor(...COLOR[f.estado]);
+    doc.text(latinPDF(f.valor), X.resultado, y + 4.2);
+    if (f.estado) {
+      doc.setFont("helvetica", "bold"); doc.setTextColor(...COLOR[f.estado]);
+      doc.text(f.estado, X.estado, y + 4.2);
+    }
+    doc.setFont("helvetica", "normal"); doc.setTextColor(...K.gris);
+    if (f.rango) doc.text(latinPDF(rangoTextoLab(f.rango)), X.rango, y + 4.2);
+    if (f.unidad) doc.text(latinPDF(f.unidad), X.unidad, y + 4.2);
+    y += 6;
   });
+  if (meta.observaciones) {
+    if (y > 250) y = nuevaPagina();
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8.5); doc.setTextColor(...K.turquesa);
+    doc.text("Observaciones", X.prueba, y + 6); y += 8;
+    doc.setFont("helvetica", "normal"); doc.setTextColor(...K.marino);
+    doc.splitTextToSize(latinPDF(meta.observaciones), W - 2 * M - 6).forEach((l) => { if (y > 272) y = nuevaPagina(); doc.text(l, X.prueba, y + 3.5); y += 4.5; });
+  }
+  const notas = [];
+  if (meta.conRangos) notas.push("Rangos normales para perros adultos (fuente: " + LAB_RANGOS_FUENTE + "). Los resultados deben ser interpretados por el m\u00E9dico veterinario de PetColinas junto con el examen cl\u00EDnico.");
+  else notas.push("Esta hoja no muestra rangos normales: PetColinas a\u00FAn no tiene rangos cargados para esta especie. Los resultados deben ser interpretados por el m\u00E9dico veterinario de PetColinas.");
+  if (meta.cachorro) notas.push("Paciente cachorro: en perros menores de 6 meses es normal que los gl\u00F3bulos rojos, la hemoglobina y el hematocrito salgan m\u00E1s bajos que en un adulto.");
+  y += 4;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(...K.gris);
+  notas.forEach((n) => doc.splitTextToSize(latinPDF(n), W - 2 * M - 4).forEach((l) => { if (y > 278) y = nuevaPagina(); doc.text(l, X.prueba, y); y += 3.8; }));
   const total = doc.getNumberOfPages();
   for (let p = 1; p <= total; p++) {
     doc.setPage(p);
     doc.setDrawColor(...K.turquesa); doc.setLineWidth(0.4); doc.line(M, 284, W - M, 284);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(...K.gris);
-    // Todo el documento es de PetColinas: ninguna referencia al laboratorio original.
-    doc.text("PetColinas · Plaza Las Colinas, Santo Domingo Oeste · Tel: 809-752-6806 · petcolinasrd@gmail.com", M, 288);
-    doc.text("Pág. " + p + " de " + total, W - M, 288, { align: "right" });
+    doc.text("PetColinas \u00B7 Plaza Las Colinas, Santo Domingo Oeste \u00B7 Tel: 809-752-6806 \u00B7 petcolinasrd@gmail.com", M, 288);
+    doc.text("P\u00E1g. " + p + " de " + total, W - M, 288, { align: "right" });
   }
   return doc;
 }
@@ -16716,6 +17126,7 @@ function LabResultados({ clienteId, cliente }) {
   const [archivo, setArchivo] = React.useState(null);
   const [leyendo, setLeyendo] = React.useState(false);
   const [paginas, setPaginas] = React.useState(null);
+  const [lectura, setLectura] = React.useState(null);
   const [error, setError] = React.useState("");
   const [guardando, setGuardando] = React.useState(false);
   const [abierto, setAbierto] = React.useState(false);
@@ -16736,20 +17147,28 @@ function LabResultados({ clienteId, cliente }) {
     try {
       const pg = await paginasDeArchivo(archivo);
       if (!pg.length) throw new Error("El documento no tiene páginas");
-      setPaginas(pg);
+      let lec = { valores: {}, fecha: "", edad: "", nacimiento: "", especie: "", conTexto: false };
+      try {
+        const lineas = await lineasDeTextoPDF(archivo);
+        if (lineas.length) { lec = { ...valoresDeTextoLab(lineas), conTexto: true }; }
+      } catch (e) { /* sin texto: se escribe a mano */ }
+      setLectura(lec); setPaginas(pg);
     } catch (e) { setError("No se pudo abrir el documento: " + e.message); }
     setLeyendo(false);
   }
 
-  async function guardar({ ediciones, tenir, fecha }) {
+  async function guardar({ valores, fecha, edad, observaciones, conRangos, cachorro }) {
     setGuardando(true);
     try {
-      const comp = [];
-      for (let i = 0; i < paginas.length; i++) comp.push(await componerPaginaLab(paginas[i], ediciones[i], tenir));
+      const filas = filasHemograma(valores, conRangos);
+      if (!filas.length) throw new Error("No hay ningún valor escrito");
       const logo = await cargarLogoPC();
-      const doc = generarLabPDFDoc(comp, {
-        fecha, paciente: (cliente && (cliente.nombreMascota || cliente.nombre)) || "",
-        propietario: (cliente && (cliente.nombrePropietario || cliente.dueno)) || ""
+      const nombre = (cliente && (cliente.nombreMascota || cliente.nombre)) || "";
+      const doc = generarHemogramaPDFDoc(filas, {
+        fecha, paciente: nombre, propietario: (cliente && (cliente.nombrePropietario || cliente.dueno)) || "",
+        especie: (cliente && cliente.especie) || (conRangos ? "Perro" : ""), sexo: (cliente && cliente.sexo) || "",
+        edad, nacimiento: (cliente && cliente.fechaNacimiento) ? fechaDMYLab(cliente.fechaNacimiento) : (lectura && lectura.nacimiento) || "",
+        conRangos, cachorro, observaciones
       }, logo);
       const pdfBlob = doc.output("blob");
 
@@ -16765,14 +17184,18 @@ function LabResultados({ clienteId, cliente }) {
       await subir(base + "_original." + ext, archivo, archivo.type);
       await subir(base + "_petcolinas.pdf", pdfBlob, "application/pdf");
       const fila = { id, clienteid: String(clienteId), fecha, tipo: "hemograma", laboratorio: "",
-        datos: { paginas: comp.length, tenido: !!tenir, logo_cubierto: ediciones.some((e) => e && (e.cubrir || []).length > 0), recortado: ediciones.some((e) => e && e.crop) },
+        datos: { formato: "tabla_petcolinas", origen: lectura && lectura.conTexto ? "texto_pdf" : "escrito_a_mano",
+          rangos: conRangos ? "perro: " + LAB_RANGOS_FUENTE : "sin rangos", edad, cachorro: !!cachorro,
+          fuera_de_rango: filas.filter((f) => f.estado === "Alto" || f.estado === "Bajo").length,
+          valores: filas.map((f) => ({ clave: f.clave, nombre: f.nombre, valor: f.valor, unidad: f.unidad, estado: f.estado })),
+          observaciones: observaciones || "", confirmado: true },
         original_path: base + "_original." + ext, original_mime: archivo.type,
         pdf_path: base + "_petcolinas.pdf", verificado_por: usuarioActual() };
       const r = await supaFetch("pc_lab_resultados", "POST", [fila]);
       if (r && r.error) throw new Error(JSON.stringify(r.error));
       avisar("Hemograma guardado en la historia.", "ok");
-      doc.save("Hemograma_" + latinPDF((cliente && (cliente.nombreMascota || cliente.nombre)) || "paciente").replace(/[^A-Za-z0-9]+/g, "_") + "_" + fecha + ".pdf");
-      setPaginas(null); setArchivo(null); setAbierto(true); cargar();
+      doc.save("Hemograma_" + latinPDF(nombre || "paciente").replace(/[^A-Za-z0-9]+/g, "_") + "_" + fecha + ".pdf");
+      setPaginas(null); setLectura(null); setArchivo(null); setAbierto(true); cargar();
     } catch (e) { avisar("No se pudo guardar: " + e.message, "error"); }
     setGuardando(false);
   }
@@ -16804,7 +17227,7 @@ function LabResultados({ clienteId, cliente }) {
         archivo && E("button", { onClick: preparar, disabled: leyendo, style: btn("#f08a1c", "#fff") },
           leyendo ? "Abriendo…" : "✨ Convertir a formato PetColinas")),
       E("div", { style: { fontSize: 11.5, color: "#5a6472", marginBottom: 10, lineHeight: 1.5 } },
-        "Los resultados NO se leen ni se reescriben: se usa la misma imagen del documento, sin nada del laboratorio original (le quitas el logo y sus datos) y con la marca de PetColinas."),
+        "Sale una hoja de PetColinas con rangos de perro, sin nada del laboratorio. Del PDF se copian los valores tal cual vienen en su texto; de una foto se escriben a mano. Siempre se comparan con el original antes de guardar."),
       error && E("div", { style: { background: "#fdeaea", border: "1.5px solid #c0392b", color: "#c0392b", borderRadius: 9,
         padding: "10px 12px", fontSize: 12.5, fontWeight: 600, marginBottom: 10 } }, error),
       cargando ? null : lista.length === 0
@@ -16813,137 +17236,101 @@ function LabResultados({ clienteId, cliente }) {
             gap: 8, flexWrap: "wrap", background: "#fff", border: "1px solid #e0e4e8", borderRadius: 9, padding: "9px 12px", marginBottom: 7 } },
             E("div", null,
               E("div", { style: { fontWeight: 700, fontSize: 13 } }, "Hemograma · " + (r.fecha || "sin fecha")),
-              E("div", { style: { fontSize: 11.5, color: "#5a6472" } },
-                (r.datos && r.datos.paginas ? r.datos.paginas + " pág." : "") + (r.datos && r.datos.logo_cubierto ? " · logo cubierto" : ""))),
+              E("div", { style: { fontSize: 11.5, color: (r.datos && r.datos.fuera_de_rango) ? "#c0392b" : "#5a6472" } },
+                r.datos && r.datos.formato === "tabla_petcolinas"
+                  ? (r.datos.fuera_de_rango ? r.datos.fuera_de_rango + " valor(es) fuera del rango de perro" : "Todo dentro del rango de perro")
+                  : (r.datos && r.datos.paginas ? r.datos.paginas + " pág. (formato anterior)" : ""))),
             E("div", { style: { display: "flex", gap: 6 } },
               r.pdf_path && E("button", { onClick: () => abrirFirmado(r.pdf_path), style: btn("#121f38", "#fff") }, "📄 PDF PetColinas"),
               r.original_path && E("button", { onClick: () => abrirFirmado(r.original_path), style: btn("#fff", "#334155", "#e0e4e8") }, "Ver original"))))),
 
-    paginas && E(ModalLabPreparar, {
-      paginas, archivo, ocupado: guardando, cliente,
-      onCerrar: () => setPaginas(null), onGuardar: guardar
+    paginas && E(ModalHemograma, {
+      paginas, lectura, cliente, ocupado: guardando,
+      onCerrar: () => { setPaginas(null); setLectura(null); }, onGuardar: guardar
     }));
 }
 
-// Preparar el documento: se quita TODO lo que sea del laboratorio original (logo,
-// nombre, direccion, firma, marcas de agua) y se ve el resultado antes de generar.
-// No hay ningun campo de resultados: lo que hay en el documento no se puede cambiar.
-//  - Franjas de arriba y de abajo: se quitan de un golpe (ahi suelen estar el logo,
-//    el nombre, la direccion y la firma del laboratorio).
-//  - Recuadros: para lo que quede suelto (una marca de agua, un sello al costado).
-function ModalLabPreparar({ paginas, archivo, ocupado, cliente, onCerrar, onGuardar }) {
+// Revisar el hemograma ANTES de generar: el documento original a un lado y los
+// valores al otro. Del PDF vienen copiados tal cual de su texto (con el renglon de
+// donde salio cada uno); de una foto se escriben a mano. No se genera nada hasta
+// marcar que se compararon todos.
+function ModalHemograma({ paginas, lectura, cliente, ocupado, onCerrar, onGuardar }) {
   const E = React.createElement;
+  const lec = lectura || { valores: {} };
+  const leidos = lec.valores || {};
+  const [vals, setVals] = React.useState(() => { const o = {}; Object.keys(leidos).forEach((k) => { o[k] = leidos[k].valor; }); return o; });
+  const [fecha, setFecha] = React.useState(() => fechaISODeLab(lec.fecha) || hoy());
+  const [edad, setEdad] = React.useState(() => edadDesdeNacimiento(cliente && cliente.fechaNacimiento) || (lec.edad ? lec.edad.toLowerCase().replace("anos", "años").replace("ano", "año") : ""));
+  const [obs, setObs] = React.useState("");
+  const [revisado, setRevisado] = React.useState(false);
   const [pi, setPi] = React.useState(0);
-  const [modo, setModo] = React.useState("cubrir");           // "cubrir" | "recortar"
-  const [eds, setEds] = React.useState(() => paginas.map(() => ({ crop: null, cubrir: [] })));
-  const [arr, setArr] = React.useState(null);                 // arrastre en curso
-  const [tenir, setTenir] = React.useState(false);
-  const [fecha, setFecha] = React.useState(hoy());
-  const [prev, setPrev] = React.useState(null);               // vista previa del resultado
-  const [armando, setArmando] = React.useState(false);
-  const caja = React.useRef(null);
-
-  const pg = paginas[pi], ed = eds[pi];
-  const setEd = (f) => setEds((x) => x.map((e, j) => j === pi ? f(e) : e));
-  const frac = (ev) => {
-    const r = caja.current && caja.current.getBoundingClientRect ? caja.current.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
-    const cl = (v) => Math.min(1, Math.max(0, v));
-    return { x: cl((ev.clientX - r.left) / (r.width || 1)), y: cl((ev.clientY - r.top) / (r.height || 1)) };
+  const conRangos = esPerroLab(cliente && cliente.especie, lec.especie);
+  const meses = mesesDeEdadLab(edad);
+  const cachorro = conRangos && meses != null && meses < 6;
+  const nLeidos = Object.keys(leidos).length;
+  const set = (k, v) => { setVals((x) => ({ ...x, [k]: v })); setRevisado(false); };
+  const filas = filasHemograma(vals, conRangos);
+  const nFuera = filas.filter((f) => f.estado === "Alto" || f.estado === "Bajo").length;
+  const COLOR = { Alto: "#c0392b", Bajo: "#1a4fa0", Normal: "#1a6b3a" };
+  const lbl = { fontSize: 10.5, fontWeight: 700, color: "#5a6472", display: "block", marginBottom: 2 };
+  const inp = { padding: "6px 8px", borderRadius: 6, border: "1px solid #d0d5db", fontSize: 13, width: "100%", boxSizing: "border-box" };
+  const morfs = Object.keys(vals).filter((k) => k.startsWith("morf_"));
+  let grupo = null;
+  const fila = (a) => {
+    const v = vals[a.clave] || "", rango = conRangos ? a.perro : null, est = estadoLab(v, rango), l = leidos[a.clave];
+    const cambiado = l && String(l.valor) !== String(v);
+    const cab = a.grupo !== grupo ? (grupo = a.grupo, E("div", { key: "g" + a.clave, style: { fontWeight: 800, fontSize: 12, color: "#2aa3b8", margin: "10px 0 4px" } }, a.grupo)) : null;
+    return [cab, E("div", { key: a.clave, style: { display: "grid", gridTemplateColumns: "1.3fr 0.9fr 0.7fr 1fr", gap: 8, alignItems: "center", padding: "5px 0", borderBottom: "1px solid #eef1f4" } },
+      E("div", null, E("div", { style: { fontSize: 12.5, fontWeight: 700 } }, a.nombre),
+        l ? E("div", { style: { fontSize: 10.5, color: cambiado ? "#d45f1e" : "#8a94a0", lineHeight: 1.3 } }, (cambiado ? "Cambiado a mano. En el PDF: " : "En el PDF: ") + l.linea) : null),
+      E("input", { value: v, inputMode: a.texto ? "text" : "decimal", onChange: (e) => set(a.clave, e.target.value), style: { ...inp, fontWeight: 700 } }),
+      E("div", { style: { fontSize: 12, fontWeight: 800, color: COLOR[est] || "#8a94a0" } }, est || (v && !rango ? "Sin rango" : "")),
+      E("div", { style: { fontSize: 11, color: "#5a6472" } }, (rango ? rangoTextoLab(rango) + " " : "") + a.unidad))];
   };
-  const rect = (a) => ({ x: Math.min(a.x0, a.x1), y: Math.min(a.y0, a.y1), w: Math.abs(a.x1 - a.x0), h: Math.abs(a.y1 - a.y0) });
-  const empezar = (ev) => { const p = frac(ev); setArr({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); if (ev.currentTarget.setPointerCapture) { try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (e) {} } };
-  const mover = (ev) => { if (arr) { const p = frac(ev); setArr({ ...arr, x1: p.x, y1: p.y }); } };
-  const soltar = () => {
-    if (!arr) return;
-    const r = rect(arr); setArr(null);
-    if (r.w < 0.01 || r.h < 0.01) return;                      // un clic suelto no es un recuadro
-    if (modo === "cubrir") setEd((e) => ({ ...e, cubrir: [...e.cubrir, r] }));
-    else setEd((e) => ({ ...e, crop: r }));
-  };
-  // Franjas: viven dentro del recorte (que es lo que se conserva).
-  const c0 = ed.crop || { x: 0, y: 0, w: 1, h: 1 };
-  const arriba = Math.round(c0.y * 100), abajo = Math.round((1 - c0.y - c0.h) * 100);
-  const franja = (cual, v) => {
-    const t = cual === "arriba" ? v / 100 : c0.y, bj = cual === "abajo" ? v / 100 : 1 - c0.y - c0.h;
-    const h = Math.max(0.1, 1 - t - bj);
-    setEd((e) => (t <= 0 && bj <= 0 && c0.x === 0 && c0.w === 1) ? { ...e, crop: null } : { ...e, crop: { x: c0.x, y: t, w: c0.w, h } });
-    setPrev(null);
-  };
-  async function verComoQueda() {
-    setArmando(true);
-    try { setPrev(await componerPaginaLab(pg, ed, tenir)); } catch (e) { avisar("No se pudo armar la vista previa: " + e.message, "error"); }
-    setArmando(false);
-  }
-  const pct = (v) => (v * 100) + "%";
-  const caja2 = (r, est, key) => E("div", { key, style: { position: "absolute", left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h), boxSizing: "border-box", pointerEvents: "none", ...est } });
-  const nCub = eds.reduce((s, e) => s + e.cubrir.length, 0);
-  const btn = (act) => ({ padding: "7px 12px", borderRadius: 8, border: "1.5px solid " + (act ? "#f08a1c" : "#d0d5db"), background: act ? "#fff3e3" : "#fff", cursor: "pointer", fontSize: 12.5, fontWeight: 700 });
-  const lbl = { fontSize: 10.5, fontWeight: 700, color: "#5a6472", textTransform: "uppercase", display: "block", marginBottom: 2 };
-  const inp = { padding: "6px 8px", borderRadius: 6, border: "1px solid #d0d5db", fontSize: 12.5, width: "100%", boxSizing: "border-box" };
-  const sombra = { background: "rgba(18,31,56,0.55)" };
 
   return E("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 12 } },
-    E("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 1000, maxHeight: "94vh", display: "flex", flexDirection: "column", overflow: "hidden" } },
+    E("div", { style: { background: "#fff", borderRadius: 14, width: "100%", maxWidth: 1180, maxHeight: "94vh", display: "flex", flexDirection: "column", overflow: "hidden" } },
       E("div", { style: { padding: "14px 18px", borderBottom: "1px solid #e0e4e8" } },
         E("div", { style: { fontWeight: 800, fontSize: 16 } }, "Convertir a formato PetColinas"),
-        E("div", { style: { fontSize: 12, color: "#5a6472", marginTop: 2, lineHeight: 1.5 } },
-          "Quita todo lo del laboratorio original (logo, nombre, direcci\u00F3n, firma, marcas de agua). Los resultados quedan EXACTAMENTE como est\u00E1n: no se leen ni se reescriben.")),
-      E("div", { style: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 18px" } },
-        paginas.length > 1 && E("div", { style: { display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, marginBottom: 10 } },
-          E("button", { onClick: () => { setPi(Math.max(0, pi - 1)); setPrev(null); }, disabled: pi === 0, style: btn(false) }, "\u2190"),
-          "P\u00E1gina " + (pi + 1) + " de " + paginas.length,
-          E("button", { onClick: () => { setPi(Math.min(paginas.length - 1, pi + 1)); setPrev(null); }, disabled: pi === paginas.length - 1, style: btn(false) }, "\u2192")),
-
-        E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14, marginBottom: 12, background: "#f4f7f9", borderRadius: 10, padding: "10px 14px" } },
-          E("div", null, E("label", { style: lbl }, "Quitar la franja de ARRIBA: " + arriba + "%"),
-            E("input", { type: "range", min: 0, max: 45, step: 1, value: arriba, onChange: (e) => franja("arriba", Number(e.target.value)), style: { width: "100%" } }),
-            E("div", { style: { fontSize: 11, color: "#5a6472" } }, "Logo, nombre y direcci\u00F3n del laboratorio.")),
-          E("div", null, E("label", { style: lbl }, "Quitar la franja de ABAJO: " + abajo + "%"),
-            E("input", { type: "range", min: 0, max: 45, step: 1, value: abajo, onChange: (e) => franja("abajo", Number(e.target.value)), style: { width: "100%" } }),
-            E("div", { style: { fontSize: 11, color: "#5a6472" } }, "Firma, sello y pie del laboratorio."))),
-
-        E("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 } },
-          E("button", { onClick: () => setModo("cubrir"), style: btn(modo === "cubrir") }, "\u25AD Tapar un recuadro"),
-          E("button", { onClick: () => setModo("recortar"), style: btn(modo === "recortar") }, "\u2702 Elegir \u00E1rea a conservar"),
-          E("button", { onClick: () => { setEd((e) => ({ ...e, cubrir: e.cubrir.slice(0, -1) })); setPrev(null); }, disabled: !ed.cubrir.length, style: { ...btn(false), opacity: ed.cubrir.length ? 1 : 0.45 } }, "\u21B6 Quitar \u00FAltimo recuadro"),
-          ed.crop && E("button", { onClick: () => { setEd((e) => ({ ...e, crop: null })); setPrev(null); }, style: btn(false) }, "Quitar recorte")),
-        E("div", { style: { fontSize: 12, color: "#0f6f82", marginBottom: 8, fontWeight: 600 } },
-          modo === "cubrir" ? "Arrastra el rat\u00F3n sobre lo que quieras tapar (una marca de agua, un sello al costado\u2026). Puedes marcar varios."
-                            : "Arrastra para elegir la parte del documento que se conserva; lo de afuera se quita."),
-
-        prev
-          ? E("div", null,
-              E("div", { style: { fontSize: 12.5, fontWeight: 800, color: "#1a6b3a", marginBottom: 6 } }, "As\u00ED queda la p\u00E1gina " + (pi + 1) + " (la cabecera y el pie de PetColinas se agregan al generar). Revisa que no quede nada del laboratorio."),
-              E("div", { style: { width: "100%", maxWidth: 640, margin: "0 auto", border: "2px solid #2aa3b8", lineHeight: 0 } },
-                E("img", { src: prev.url, alt: "Vista previa", style: { width: "100%", display: "block" } })),
-              E("div", { style: { textAlign: "center", marginTop: 8 } }, E("button", { onClick: () => setPrev(null), style: btn(false) }, "\u2190 Seguir editando")))
-          : E("div", { ref: caja, onPointerDown: empezar, onPointerMove: mover, onPointerUp: soltar,
-              style: { position: "relative", width: "100%", maxWidth: 640, margin: "0 auto", cursor: "crosshair", touchAction: "none", userSelect: "none", border: "1.5px solid #cfd6dc", lineHeight: 0 } },
-              E("img", { src: pg.url, alt: "Documento original", draggable: false, style: { width: "100%", display: "block", pointerEvents: "none" } }),
-              ed.crop && caja2({ x: 0, y: 0, w: 1, h: ed.crop.y }, sombra, "c1"),
-              ed.crop && caja2({ x: 0, y: ed.crop.y + ed.crop.h, w: 1, h: 1 - ed.crop.y - ed.crop.h }, sombra, "c2"),
-              ed.crop && caja2({ x: 0, y: ed.crop.y, w: ed.crop.x, h: ed.crop.h }, sombra, "c3"),
-              ed.crop && caja2({ x: ed.crop.x + ed.crop.w, y: ed.crop.y, w: 1 - ed.crop.x - ed.crop.w, h: ed.crop.h }, sombra, "c4"),
-              ed.crop && caja2(ed.crop, { border: "2px dashed #2aa3b8" }, "c5"),
-              ed.cubrir.map((r, i) => caja2(r, { background: "#fff", border: "2px solid #f08a1c" }, "v" + i)),
-              arr && caja2(rect(arr), { border: "2px dashed " + (modo === "cubrir" ? "#f08a1c" : "#2aa3b8"), background: modo === "cubrir" ? "rgba(240,138,28,0.18)" : "rgba(42,163,184,0.12)" }, "arr")),
-
-        E("div", { style: { display: "flex", gap: 12, flexWrap: "wrap", marginTop: 14, alignItems: "flex-end" } },
-          E("div", { style: { flex: "0 0 150px" } }, E("label", { style: lbl }, "Fecha del resultado"),
-            E("input", { type: "date", value: fecha, onChange: (e) => setFecha(e.target.value), style: inp })),
-          E("button", { onClick: verComoQueda, disabled: armando, style: btn(false) }, armando ? "Armando\u2026" : "\uD83D\uDC41 Ver c\u00F3mo queda")),
-        E("label", { style: { display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, marginTop: 12, cursor: "pointer", lineHeight: 1.45 } },
-          E("input", { type: "checkbox", checked: tenir, onChange: (e) => { setTenir(e.target.checked); setPrev(null); }, style: { marginTop: 2 } }),
-          E("span", null, E("strong", null, "Te\u00F1ir el texto de azul marino PetColinas. "),
-            "Los n\u00FAmeros no cambian de forma, pero lo que el laboratorio marc\u00F3 en color (por ejemplo un valor alto en rojo) pasa a azul. D\u00E9jalo apagado si tu laboratorio se\u00F1ala as\u00ED los valores fuera de rango."))),
+        E("div", { style: { fontSize: 12.5, marginTop: 4, lineHeight: 1.5, fontWeight: 600, color: lec.conTexto && nLeidos ? "#1a6b3a" : "#d45f1e" } },
+          lec.conTexto && nLeidos
+            ? "Copi\u00E9 " + nLeidos + " valores tal cual vienen en el texto del PDF. Comp\u00E1ralos uno por uno con el original de la izquierda antes de generar."
+            : "Este documento no trae texto que se pueda copiar (es una foto o un escaneo). Escribe cada valor mirando el original de la izquierda."),
+        !conRangos && E("div", { style: { fontSize: 12, marginTop: 4, color: "#c0392b", fontWeight: 600 } },
+          "Solo hay rangos de PERRO cargados. Este paciente no figura como perro: la hoja saldr\u00E1 sin rangos normales.")),
+      E("div", { style: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 18px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 } },
+        E("div", null,
+          paginas.length > 1 && E("div", { style: { display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, marginBottom: 8 } },
+            E("button", { onClick: () => setPi(Math.max(0, pi - 1)), disabled: pi === 0 }, "\u2190"),
+            "P\u00E1gina " + (pi + 1) + " de " + paginas.length,
+            E("button", { onClick: () => setPi(Math.min(paginas.length - 1, pi + 1)), disabled: pi === paginas.length - 1 }, "\u2192")),
+          E("div", { style: { fontSize: 11, fontWeight: 700, color: "#5a6472", marginBottom: 4 } }, "Documento original (solo para comparar: no sale en la hoja)"),
+          E("div", { style: { border: "1.5px solid #cfd6dc", lineHeight: 0, position: "sticky", top: 0 } },
+            E("img", { src: paginas[pi].url, alt: "Documento original", style: { width: "100%", display: "block" } }))),
+        E("div", null,
+          E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 6 } },
+            E("div", { style: { flex: "0 0 150px" } }, E("label", { style: lbl }, "Fecha de la muestra"),
+              E("input", { type: "date", value: fecha, onChange: (e) => setFecha(e.target.value), style: inp })),
+            E("div", { style: { flex: "1 1 150px" } }, E("label", { style: lbl }, "Edad del paciente"),
+              E("input", { value: edad, onChange: (e) => setEdad(e.target.value), placeholder: "Ej.: 2 meses, 3 a\u00F1os", style: inp }))),
+          cachorro && E("div", { style: { fontSize: 11.5, color: "#0f6f82", marginBottom: 6 } }, "Cachorro menor de 6 meses: la hoja lleva una nota de que su serie roja sale normalmente m\u00E1s baja."),
+          LAB_ANALITOS.map(fila),
+          morfs.length > 0 && E("div", { style: { fontWeight: 800, fontSize: 12, color: "#2aa3b8", margin: "10px 0 4px" } }, "Morfolog\u00EDa de los gl\u00F3bulos rojos"),
+          morfs.map((k) => E("div", { key: k, style: { display: "grid", gridTemplateColumns: "1.3fr 1.6fr", gap: 8, alignItems: "center", padding: "5px 0", borderBottom: "1px solid #eef1f4" } },
+            E("div", null, E("div", { style: { fontSize: 12.5, fontWeight: 700 } }, leidos[k] ? leidos[k].morfologia.charAt(0) + leidos[k].morfologia.slice(1).toLowerCase() : k.slice(5)),
+              leidos[k] && E("div", { style: { fontSize: 10.5, color: "#8a94a0" } }, "En el PDF: " + leidos[k].linea)),
+            E("input", { value: vals[k] || "", onChange: (e) => set(k, e.target.value), style: inp }))),
+          E("div", { style: { marginTop: 10 } }, E("label", { style: lbl }, "Observaciones de PetColinas (opcional, salen en la hoja)"),
+            E("textarea", { value: obs, onChange: (e) => setObs(e.target.value), rows: 2, style: { ...inp, resize: "vertical" } })))),
       E("div", { style: { padding: "12px 18px", borderTop: "1px solid #e0e4e8", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" } },
-        E("div", { style: { flex: 1, fontSize: 12, color: "#5a6472", minWidth: 200 } },
-          (arriba || abajo ? "Se quita " + (arriba ? arriba + "% de arriba" : "") + (arriba && abajo ? " y " : "") + (abajo ? abajo + "% de abajo" : "") + ". " : "") +
-          (nCub ? nCub + " recuadro(s) tapando. " : "") +
-          (!arriba && !abajo && !nCub && !ed.crop ? "A\u00FAn no quitas nada del laboratorio: usa \u00ABVer c\u00F3mo queda\u00BB para revisar." : "")),
+        E("label", { style: { flex: 1, minWidth: 240, display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, cursor: "pointer", lineHeight: 1.4 } },
+          E("input", { type: "checkbox", checked: revisado, onChange: (e) => setRevisado(e.target.checked), style: { marginTop: 2 } }),
+          E("span", null, E("strong", null, "Compar\u00E9 cada valor con el documento original. "),
+            filas.length + " valor(es) en la hoja" + (conRangos ? ", " + nFuera + " fuera del rango de perro." : "."))),
         E("button", { onClick: onCerrar, disabled: ocupado, style: { padding: "10px 16px", borderRadius: 9, border: "1.5px solid #e0e4e8", background: "#f8f9fa", cursor: "pointer", fontWeight: 700 } }, "Cancelar"),
-        E("button", { onClick: () => onGuardar({ ediciones: eds, tenir, fecha }), disabled: ocupado || !fecha,
-          style: { padding: "10px 18px", borderRadius: 9, border: "none", background: ocupado ? "#aab3bd" : "#f08a1c", color: "#fff", cursor: ocupado ? "default" : "pointer", fontWeight: 800 } },
+        E("button", { onClick: () => onGuardar({ valores: vals, fecha, edad, observaciones: obs.trim(), conRangos, cachorro }),
+          disabled: ocupado || !fecha || !revisado || !filas.length,
+          style: { padding: "10px 18px", borderRadius: 9, border: "none", background: (ocupado || !revisado || !filas.length) ? "#aab3bd" : "#f08a1c", color: "#fff", cursor: (ocupado || !revisado) ? "default" : "pointer", fontWeight: 800 } },
           ocupado ? "Generando\u2026" : "Generar PDF PetColinas"))));
 }
 
@@ -22570,7 +22957,7 @@ function CierreCaja({ esAdmin = true }) {
     E("p", { style: { color: "#5a6472", fontSize: 13, marginBottom: 14 } },
       "Saldo inicial + entradas − salidas = saldo final. El arqueo cuadra el EFECTIVO de la gaveta; el libro muestra todos los métodos."),
     E("div", { style: { display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 18 } }, MODOS.map(([i, t]) => tab(i, t))),
-    modo === "dia"     ? E(CajaDia, null)
+    modo === "dia"     ? E(CajaDia, { esAdmin })
     : modo === "cuentas" ? E(CajaCuentas, null)
     : E(CajaReporte, { modo, key: modo }));
 }
@@ -23250,7 +23637,7 @@ function ModalSaldoBanco({ fecha, cuenta, ocupado, onCerrar, onGuardar }) {
 
 // El dia a dia: abrir caja, ver el libro movimiento a movimiento, anotar lo que
 // no es ni venta ni gasto, y cerrar contando el efectivo de la gaveta.
-function CajaDia() {
+function CajaDia({ esAdmin = false } = {}) {
   const E = React.createElement;
   const C = { verde: "#1a6b3a", azul: "#1a4fa0", grisd: "#5a6472", rojo: "#c0392b",
               gold: "#b8860b", borde: "#e0e4e8" };
@@ -23267,6 +23654,11 @@ function CajaDia() {
   const [filtroCategoria, setFiltroCategoria] = React.useState("");
   const [modal, setModal] = React.useState("");       // "abrir" | "movimiento" | "cerrar"
   const [sinCerrar, setSinCerrar] = React.useState([]); // dias anteriores que quedaron abiertos
+  // Ventas de los ultimos 60 dias, para la alerta de cobro doble (22 dic 2026).
+  const [ventasRev, setVentasRev] = React.useState([]);
+  const [revisados, setRevisados] = React.useState(() => {
+    try { return JSON.parse(localStorage.getItem("pc_doble_cobro_ok") || "{}"); } catch (e) { return {}; }
+  });
 
   const cargar = React.useCallback(async () => {
     setCargando(true);
@@ -23280,6 +23672,13 @@ function CajaDia() {
         supaFetch("pc_caja_dia", "GET", null, "?estado=eq.abierta&fecha=lt." + hoy() + "&select=fecha&order=fecha.desc&limit=10")
       ]);
       setSinCerrar(Array.isArray(ab) ? ab.map((x) => String(x.fecha).slice(0, 10)) : []);
+      try {
+        const d0 = new Date(fecha + "T12:00:00"); d0.setDate(d0.getDate() - 60);
+        const desde = d0.toISOString().slice(0, 10);
+        const vs = await supaFetch("pc_ventas", "GET", null,
+          "?select=id,fecha,cliente,servicio,total,formapago,abonos&fecha=gte." + desde + "&order=id.asc&limit=5000");
+        setVentasRev(Array.isArray(vs) ? vs : []);
+      } catch (e) { setVentasRev([]); }
       setLibro(Array.isArray(mov) ? mov : []);
       setDia(Array.isArray(d) && d.length ? d[0] : null);
       setResumen(Array.isArray(r) && r.length ? r[0] : null);
@@ -23294,6 +23693,39 @@ function CajaDia() {
   const abierta = dia && dia.estado === "abierta";
   const cerrada = dia && dia.estado === "cerrada";
   const num = (x) => Number(x) || 0;
+
+  // ALERTA DE COBRO DOBLE (Victor, 22 dic 2026): visitas donde Caja cuenta mas
+  // dinero del que se facturo, y pagos de facturas de otros dias que entran hoy.
+  const dobles = React.useMemo(() => cobrosDeMasPorVisita(ventasRev)
+    .filter((g) => !revisados[g.clave + "|" + g.deMas]), [ventasRev, revisados]);
+  const deOtroDia = React.useMemo(() => cobrosDeOtroDia(ventasRev, fecha), [ventasRev, fecha]);
+  function marcarRevisado(g) {
+    const n = Object.assign({}, revisados, { [g.clave + "|" + g.deMas]: new Date().toISOString() });
+    setRevisados(n);
+    try { guardarLocal("pc_doble_cobro_ok", n); } catch (e) {}
+  }
+  // Cada caso nuevo deja UN aviso en el panel de Laura (solo el admin puede escribirlos).
+  React.useEffect(() => {
+    if (!esAdmin || !dobles.length) return;
+    let vivo = true;
+    (async () => {
+      let ya = [];
+      try {
+        const r = await supaFetch("pc_avisos", "GET", null, "?select=entidad_id&entidad=eq.doble_cobro&limit=1000");
+        ya = Array.isArray(r) ? r.map((x) => String(x.entidad_id)) : null;
+      } catch (e) { ya = null; }
+      if (!vivo || ya === null) return;
+      for (const g of dobles) {
+        const idAviso = g.clave + "|" + g.deMas;
+        if (ya.includes(idAviso)) continue;
+        await registrarAvisoPC({ tipo: "venta", titulo: "Posible cobro doble: " + g.cliente + " (" + g.fecha + ")",
+          detalle: "Caja cuenta " + RD(g.entrada) + " cobrados y la factura es de " + RD(g.facturado) + " (" + RD(g.deMas) +
+            " de m\xE1s). Un pago cubre otra venta del mismo d\xEDa o pasa del total. Revisa los pagos de esa factura.",
+          entidad: "doble_cobro", entidad_id: idAviso });
+      }
+    })();
+    return () => { vivo = false; };
+  }, [esAdmin, dobles.map((g) => g.clave + "|" + g.deMas).join(",")]);
 
   // El saldo acumulado (la 8ª columna) se calcula al leer, no se guarda: depende
   // del rango y del orden que se este mirando.
@@ -23461,6 +23893,32 @@ function CajaDia() {
     sinCerrar.filter((f) => f !== fecha).length > 0 && E("div", { style: { background: "#fff7e6", border: "1.5px solid #f59e0b", color: "#92400e", borderRadius: 9, padding: "11px 13px", fontSize: 13, marginBottom: 14, fontWeight: 600, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } },
       E("span", null, "\u26A0\uFE0F Hay d\xEDas anteriores sin cerrar. Ci\xE9rralos para que el saldo inicial de hoy sea el correcto:"),
       sinCerrar.filter((f) => f !== fecha).map((f) => E("button", { key: f, onClick: () => setFecha(f), style: btn("#fff", "#92400e", "#f59e0b") }, "Ir al " + f))),
+
+    dobles.length > 0 && E("div", { style: { background: "#fdeaea", border: "1.5px solid " + C.rojo, borderRadius: 9, padding: "11px 13px", fontSize: 13, marginBottom: 14 } },
+      E("div", { style: { fontWeight: 800, color: C.rojo, marginBottom: 6 } },
+        "\u26A0\uFE0F Posible cobro doble en " + dobles.length + " factura(s): Caja cuenta m\xE1s dinero del que se factur\xF3"),
+      E("div", { style: { fontSize: 12, color: "#7f1d1d", marginBottom: 8 } },
+        "Pasa cuando un pago cubre otra venta del mismo cliente y d\xEDa, o cuando los pagos pasan del total. Abre la factura en Facturas y revisa sus pagos antes de cuadrar."),
+      dobles.slice(0, 8).map((g) => E("div", { key: g.clave, style: { display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap",
+        background: "#fff", border: "1px solid #f3c4c4", borderRadius: 8, padding: "8px 11px", marginBottom: 5 } },
+        E("div", { style: { flex: 1, minWidth: 200 } },
+          E("div", { style: { fontWeight: 800 } }, g.cliente + " \xB7 " + g.fecha),
+          E("div", { style: { fontSize: 12, color: C.grisd } },
+            "Facturado " + RDc(g.facturado) + " \xB7 cuenta en Caja " + RDc(g.entrada) + " \xB7 ",
+            E("b", { style: { color: C.rojo } }, RDc(g.deMas) + " de m\xE1s"))),
+        g.fecha !== fecha ? E("button", { onClick: () => setFecha(g.fecha), style: btn("#fff", C.rojo, "#f3c4c4") }, "Ver ese d\xEDa") : null,
+        E("button", { onClick: () => marcarRevisado(g), title: "Ocultar este caso en este equipo. Si cambian los pagos, vuelve a salir.",
+          style: btn("#fff", "#334155", C.borde) }, "Ya lo revis\xE9"))),
+      dobles.length > 8 ? E("div", { style: { fontSize: 12, color: C.grisd } }, "y " + (dobles.length - 8) + " m\xE1s\u2026") : null),
+
+    deOtroDia.length > 0 && E("div", { style: { background: "#fff7e6", border: "1.5px solid #f59e0b", color: "#92400e", borderRadius: 9, padding: "11px 13px", fontSize: 13, marginBottom: 14 } },
+      E("div", { style: { fontWeight: 800, marginBottom: 4 } },
+        "Entran este d\xEDa " + deOtroDia.length + " pago(s) de facturas de otros d\xEDas \xB7 " + RDc(deOtroDia.reduce((n, x) => n + x.monto, 0))),
+      E("div", { style: { fontSize: 12, marginBottom: 6 } },
+        "Si el cliente vino a pagar este d\xEDa, est\xE1 bien. Si pag\xF3 el d\xEDa de la cita, ese pago no va en esta caja."),
+      deOtroDia.map((x, i) => E("div", { key: i, style: { fontSize: 12.5, padding: "2px 0" } },
+        "\u2022 " + (x.venta.cliente || "(sin nombre)") + " \xB7 factura del " + x.fechaVenta + " \xB7 " +
+        (x.venta.servicio || "") + " \xB7 " + RDc(x.monto) + (x.forma ? " (" + x.forma + ")" : "")))),
 
     cargando ? E("div", { style: { color: C.grisd, padding: "28px 0" } }, "Cargando…") : E(React.Fragment, null,
       E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 } },
