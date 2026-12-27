@@ -6529,7 +6529,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       estado: form.estado || "pagada",
       notas: form.notas,
       groomingCount: gCount,
-      proximaCita: proximaCitaDeFactura({ mascota: form.mascota, fecha: form.fecha, items: form.items }, citas),
+      proximaCita: proximaCitaDeFactura({ mascota: form.mascota, fecha: form.fecha, items: form.items }, citas, clientes),
       chequeo: chequeoDeFactura({ mascota: form.mascota, fecha: form.fecha }, historias, clientes)
     };
     if (editandoId) {
@@ -6607,7 +6607,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   }
   function imprimirFactura(f) {
     const { subtotal, itbisAmt, total } = calcTotales(f.items, f.itbis);
-    f = { ...f, groomingCount: facturaTieneBano(f) ? calcGroomingLealtad(f.mascota) : null, proximaCita: f.proximaCita || proximaCitaDeFactura(f, citas), chequeo: f.chequeo || chequeoDeFactura(f, historias, clientes) };
+    f = { ...f, groomingCount: facturaTieneBano(f) ? calcGroomingLealtad(f.mascota) : null, proximaCita: f.proximaCita || proximaCitaDeFactura(f, citas, clientes), chequeo: f.chequeo || chequeoDeFactura(f, historias, clientes) };
     const clienteData = clientes.find(c => String(c.id) === String(f.clienteId));
     const cedulaCliente = clienteData?.cedula || "";
     const win = window.open("", "_blank");
@@ -6872,37 +6872,15 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       setFacturas((fs) => fs.map((x) => x.id === f.id ? { ...x, telefono: tel } : x));
       f = { ...f, telefono: tel };
     }
-    let proximaCita = f.proximaCita || proximaCitaDeFactura(f, citas);
-    // El servicio no tiene una cadencia conocida (no es baño, vacuna, antipulgas,
-    // etc.) y no hay ninguna cita ya agendada: se le pregunta a quien factura en
-    // cuantos dias debe volver, porque ella conoce el procedimiento mejor que
-    // cualquier regla automatica. Si lo deja vacio, la factura sale sin proxima
-    // cita, igual que antes.
+    let proximaCita = f.proximaCita || proximaCitaDeFactura(f, citas, clientes);
+    // El servicio no tiene plazo en la tabla y no hay cita agendada: se le
+    // pregunta a quien factura en cuantos dias vuelve (ninguna mascota se va sin
+    // su proxima cita) y queda en la Agenda.
     if (!proximaCita) {
-      const resp = window.prompt(
-        "Este servicio no tiene una fecha de regreso automatica.\n\n" +
-        "\xBFEn cu\xE1ntos d\xEDas deber\xEDa volver " + (f.mascota || "la mascota") + "? " +
-        "(deja vac\xEDo para enviar la factura sin pr\xF3xima cita)", "");
-      const dias = parseInt(resp, 10);
-      if (Number.isFinite(dias) && dias > 0) {
-        const fechaProx = evitarDomingo(sumarDias(f.fecha || hoy(), dias));
-        const label = sinEmoji(String(f.servicio || f.descripcion || "Pr\xF3xima cita"));
-        proximaCita = { fecha: fechaProx, hora: "10:00", label, agendada: true };
-        // Queda registrada de verdad en la Agenda, no solo impresa en la
-        // factura: asi el aviso del dashboard tambien la recuerda un dia antes.
-        if (typeof setCitas === "function") {
-          const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === String(f.mascota || "").toLowerCase().trim());
-          const citaManual = {
-            id: Date.now(), fecha: fechaProx, hora: "10:00",
-            nombreMascota: f.mascota || "", nombreCliente: (cli && cli.nombrePropietario) || f.propietario || "",
-            telefono: String((cli && cli.telefono) || f.telefono || "").replace(/\D/g, ""),
-            servicio: label, tipo: "consulta", empleado: "Valentina", estado: "pendiente", precio: 0,
-            notas: "Agendada a mano al facturar el " + (f.fecha || hoy()) + " (" + dias + " d\xEDas)"
-          };
-          setCitas((prev) => [...(prev || []), citaManual]);
-          upsertOne("pc_citas", citaManual).catch((e) => console.warn("[compartirWhatsApp]", e));
-        }
-      }
+      const dias = pedirDiasProximaCita(f.mascota);
+      if (dias) proximaCita = agendarCitaManual({ mascota: f.mascota, fechaBase: f.fecha, dias,
+        label: sinEmoji(String(f.servicio || f.descripcion || "Pr\xF3xima cita")).slice(0, 80), clientes, setCitas,
+        propietario: f.propietario, telefono: f.telefono, origen: "al facturar" });
     }
     // El PDF necesita el contador de lealtad; antes no se le pasaba y por eso el
     // bloque de baños nunca salía en la factura enviada por WhatsApp.
@@ -9951,28 +9929,61 @@ const AREAS_SEGUIMIENTO = [
 // precio: era que nadie les daba una fecha concreta para regresar. Cada
 // servicio tiene su ritmo natural; al facturar se propone la proxima cita con
 // esa cadencia y se agenda antes de que el cliente salga del local.
+// TABLA DE DIAS POR SERVICIO (27 dic 2026, Victor: "ninguna mascota se va sin su
+// proxima cita", y la fecha la calcula el sistema segun las guias). Gana el plazo
+// MAS CORTO de lo que se hizo. `fuente` dice de donde sale cada plazo; donde no hay
+// guia se dice "practica clinica" para que Victor/la doctora lo confirmen.
+// `cachorro`: si la ficha tiene fecha de nacimiento y la mascota tiene menos de N
+// semanas, manda ese plazo (esquema de cachorro/gatito).
 const CADENCIA_SERVICIO = [
-  { re: /ba[ñn]o.*medicad|medicad.*ba[ñn]o/i,                 dias: 14,  tipo: "grooming", label: "Ba\xF1o medicado" },
-  { re: /bravecto/i,                                                     dias: 90,  tipo: "consulta", label: "Refuerzo de Bravecto" },
-  { re: /ferox/i,                                                        dias: 90,  tipo: "consulta", label: "Refuerzo de Ferox" },
-  { re: /nex ?gard ?spectra/i,                                           dias: 35,  tipo: "consulta", label: "Refuerzo de NexGard Spectra" },
+  // ── Vacunas ──
+  { re: /primera vacuna|completo esquema/i, dias: 21, tipo: "consulta", label: "Siguiente dosis de vacuna",
+    fuente: "WSAVA 2024: cachorros y gatitos, una dosis cada 2 a 4 semanas hasta las 16 semanas o mas" },
+  { re: /refuerzo anual/i, dias: 365, tipo: "consulta", label: "Refuerzo anual de vacunas",
+    fuente: "AAHA 2022 y WSAVA 2024: refuerzo al año; leptospira y bordetella cada año" },
+  { re: /rabia/i, no: /primera vacuna|completo esquema|refuerzo anual/i, dias: 365, tipo: "consulta", label: "Refuerzo de rabia",
+    fuente: "WSAVA 2024 y AAHA 2022: refuerzo al año de la primera dosis (luego segun etiqueta y ley local)" },
+  { re: /qu[íi]ntuple|s[ée]xtuple|triple felina|leucocell|leucemia/i, no: /primera vacuna|completo esquema|refuerzo anual/i,
+    dias: 365, tipo: "consulta", label: "Refuerzo de vacuna",
+    cachorro: { semanas: 16, dias: 21, label: "Siguiente dosis del esquema" },
+    fuente: "WSAVA 2024 / AAFP 2020: menores de 16 semanas cada 3-4 semanas; adultos refuerzo anual" },
+  { re: /bordetella|giardia/i, no: /primera vacuna|completo esquema|refuerzo anual/i, dias: 365, tipo: "consulta", label: "Refuerzo de vacuna",
+    cachorro: { semanas: 16, dias: 21, label: "Segunda dosis de la vacuna" },
+    fuente: "AAHA 2022 y etiqueta: 2 dosis con 2-4 semanas de separacion la primera vez, luego cada año" },
+  { re: /vacuna/i, no: /primera vacuna|completo esquema|refuerzo anual|rabia|qu[íi]ntuple|s[ée]xtuple|triple felina|leucocell|leucemia|bordetella|giardia/i,
+    dias: 365, tipo: "consulta", label: "Refuerzo de vacuna", fuente: "WSAVA 2024: refuerzo anual" },
+  // ── Parasitos ──
+  { re: /bravecto/i, dias: 84, tipo: "consulta", label: "Refuerzo de Bravecto", fuente: "Ficha tecnica (MSD): protege 12 semanas" },
+  { re: /ferox/i, dias: 90, tipo: "consulta", label: "Refuerzo de Ferox", fuente: "Catalogo de PetColinas (Victor, oct 2026): 3 meses" },
+  { re: /nex ?gard ?spectra/i, dias: 35, tipo: "consulta", label: "Refuerzo de NexGard Spectra", fuente: "Catalogo de PetColinas (Victor, oct 2026): efecto 35 dias; etiqueta: mensual" },
   // `no`: si el texto trae un producto con plazo propio, este generico NO aplica.
-  // Sin esto "Bravecto antipulgas" sugeria 30 dias, porque se elige el plazo MAS CORTO
-  // que coincida y "antipulga" tambien coincide.
   { re: /nexgard|frontline|simparica|pipeta|spot ?on|antipulga|garrapat|fiprostar|protek/i, no: /bravecto|ferox|nex ?gard ?spectra/i,
-                                                                          dias: 30,  tipo: "consulta", label: "Refuerzo antipulgas" },
-  // Cachorro/gatito con su primera vacuna: la siguiente dosis del esquema va a las
-  // 3 semanas, no al año (22 dic 2026). Va antes que el generico de vacuna.
-  { re: /primera vacuna/i,                                                dias: 21,  tipo: "consulta", label: "Siguiente dosis de vacuna" },
-  { re: /rabia|qu[íi]ntuple|s[ée]xtuple|giardia|bordetella|vacuna/i, no: /primera vacuna/i,
-                                                                          dias: 365, tipo: "consulta", label: "Refuerzo de vacuna" },
-  { re: /desparasit|albendazol|oxantel|panacob|ivermectina/i,             dias: 90,  tipo: "consulta", label: "Desparasitaci\xF3n" },
-  // El "Refuerzo anual (consulta + muestra + vacunas...)" trae la consulta dentro
-  // del paquete: no es un control a los 30 dias, vuelve al año por el refuerzo.
-  { re: /consulta|control|revisi[óo]n/i, no: /refuerzo anual/i,     dias: 30,  tipo: "consulta", label: "Control veterinario" },
-  // Con limites de palabra: "vacunas" contiene "unas" y "spa" sale dentro de otras
-  // palabras; sin esto un refuerzo de vacunas proponia "Baño y corte" a 28 dias.
-  { re: /\bba[ñn]o|\bcorte\b|grooming|pulido|\bu[ñn]as\b|\bspa\b/i,  dias: 28,  tipo: "grooming", label: "Ba\xF1o y corte" }
+    dias: 30, tipo: "consulta", label: "Refuerzo antipulgas", fuente: "Etiqueta de cada producto: mensual" },
+  { re: /desparasit|albendazol|oxantel|panacob/i, dias: 90, tipo: "consulta", label: "Desparasitaci\xF3n",
+    cachorro: { semanas: 26, dias: 30, label: "Desparasitaci\xF3n de cachorro" },
+    fuente: "ESCCAP: adultos al menos 4 veces al año (cada 3 meses); cachorros cada mes hasta los 6 meses" },
+  // ── Consulta, pruebas y tratamientos (sin guia fija: practica clinica) ──
+  { re: /consulta|control|revisi[óo]n/i, no: /refuerzo anual|vacuna/i, dias: 14, tipo: "consulta", label: "Control de la consulta",
+    fuente: "Practica clinica: revision a las 2 semanas (con vacunas en la misma visita manda la vacuna)" },
+  { re: /hemograma|coprol|citolog|ecograf|\btest\b|muestra|diagn[óo]stico/i, no: /refuerzo anual|vaginal|ovulaci/i,
+    dias: 14, tipo: "consulta", label: "Control con resultados", fuente: "Practica clinica: revisar resultados y respuesta en 2 semanas" },
+  { re: /ovulaci|citolog[íi]a vaginal/i, dias: 2, tipo: "consulta", label: "Siguiente citolog\xEDa vaginal",
+    fuente: "Practica de reproduccion: citologias seriadas cada 2-3 dias hasta el momento de la monta" },
+  { re: /herida/i, dias: 3, tipo: "consulta", label: "Curaci\xF3n de la herida", fuente: "Practica clinica: revisar y curar cada 48-72 horas" },
+  { re: /miasis/i, dias: 3, tipo: "consulta", label: "Revisi\xF3n de la miasis", fuente: "Practica clinica: revisar a las 48-72 horas por larvas que queden" },
+  { re: /fluidoterapia/i, dias: 1, tipo: "consulta", label: "Control de la hidrataci\xF3n", fuente: "Practica clinica: revaluar al dia siguiente" },
+  { re: /doxiciclina/i, dias: 28, tipo: "consulta", label: "Control al terminar la doxiciclina",
+    fuente: "Consenso ACVIM 2002 (ehrlichiosis): tratamiento de 28 dias y control al terminar" },
+  { re: /[óo]tic|o[íi]do/i, dias: 14, tipo: "consulta", label: "Control del o\xEDdo", fuente: "Practica clinica (otitis): revisar a los 10-14 dias" },
+  { re: /aplicaci[óo]n|ivermectina|ketoprofeno|ankofen|meloxipet|gencloven|saniderm|anicedan|cerenia/i,
+    no: /albendazol|oxantel|panacob|doxiciclina|[óo]tic/i, dias: 7, tipo: "consulta", label: "Control del tratamiento",
+    fuente: "Practica clinica: revisar la respuesta en una semana" },
+  // ── Grooming (no hay guia veterinaria: costumbre de peluqueria, 4 a 6 semanas) ──
+  { re: /ba[ñn]o.*medicad|medicad.*ba[ñn]o/i, dias: 7, tipo: "grooming", label: "Ba\xF1o medicado",
+    fuente: "ISCAID 2020 (dermatitis/pioderma): baño medicado 1-2 veces por semana mientras dura el tratamiento" },
+  // Con limites de palabra: "vacunas" contiene "unas" y "spa" sale dentro de otras palabras.
+  { re: /\bba[ñn]o|\bcorte\b|grooming|pulido|\bu[ñn]as\b|\bspa\b|desenrede|deslanado/i, no: /medicad/i,
+    dias: 28, tipo: "grooming", label: "Ba\xF1o y corte", fuente: "Costumbre de peluqueria: cada 4 semanas" }
 ];
 function sumarDias(fechaISO, n) {
   const base = String(fechaISO || "").slice(0, 10);
@@ -10019,13 +10030,17 @@ function enlaceCalendarioGoogle(titulo, fechaISO, horaHHMM, duracionMin, detalle
 }
 // Del texto de la venta saca cual es el servicio que marca el ritmo. Gana el
 // intervalo MAS CORTO: si le hicieron bano y vacuna, vuelve por el bano.
-function proximaCitaSugerida(descripcion, fechaBase) {
+// `edadSemanas` (opcional, de la fecha de nacimiento de la ficha): activa el plazo
+// de cachorro de las vacunas y la desparasitacion.
+function proximaCitaSugerida(descripcion, fechaBase, edadSemanas) {
   const txt = String(descripcion || "");
   if (!txt.trim()) return null;
   let mejor = null;
-  for (const c of CADENCIA_SERVICIO) {
-    if (!c.re.test(txt)) continue;
-    if (c.no && c.no.test(txt)) continue;
+  for (const c0 of CADENCIA_SERVICIO) {
+    if (!c0.re.test(txt)) continue;
+    if (c0.no && c0.no.test(txt)) continue;
+    const c = (c0.cachorro && Number.isFinite(edadSemanas) && edadSemanas < c0.cachorro.semanas)
+      ? { ...c0, dias: c0.cachorro.dias, label: c0.cachorro.label } : c0;
     if (!mejor || c.dias < mejor.dias) mejor = c;
   }
   if (!mejor) return null;
@@ -10039,7 +10054,17 @@ function proximaCitaSugerida(descripcion, fechaBase) {
 
 // Para la factura: la cita YA agendada de esa mascota (la que se creo al
 // facturar). Si no hay ninguna, se propone la que le tocaria por el servicio.
-function proximaCitaDeFactura(f, citas) {
+// Edad en semanas de la mascota (ficha del CRM con fecha de nacimiento), o NaN.
+function edadSemanasMascota(mascota, clientes, alDia) {
+  const m = String(mascota || "").toLowerCase().trim();
+  if (!m) return NaN;
+  const ficha = (clientes || []).find((c) => String(c.nombreMascota || c.nombremascota || "").toLowerCase().trim() === m);
+  const fn = String((ficha && (ficha.fechaNacimiento || ficha.fechanacimiento)) || "").slice(0, 10);
+  const d0 = new Date(fn + "T12:00:00"), d1 = new Date(String(alDia || hoy()).slice(0, 10) + "T12:00:00");
+  if (isNaN(d0.getTime()) || isNaN(d1.getTime()) || d1 < d0) return NaN;
+  return (d1 - d0) / (7 * 864e5);
+}
+function proximaCitaDeFactura(f, citas, clientes) {
   const mascota = String((f && (f.mascota || f.cliente)) || "").toLowerCase().trim();
   const desde = String((f && f.fecha) || hoy()).slice(0, 10);
   if (mascota) {
@@ -10055,8 +10080,65 @@ function proximaCitaDeFactura(f, citas) {
   }
   const txt = ((f && f.items) || []).map((i) => i.descripcion || i.nombre || "").join(" + ")
     || String((f && (f.servicio || f.descripcion)) || "");
-  const sug = proximaCitaSugerida(txt, desde);
+  const sug = proximaCitaSugerida(txt, desde, edadSemanasMascota(mascota, clientes, desde));
   return sug ? { fecha: sug.fecha, hora: "", label: sug.label, agendada: false } : null;
+}
+// ── "Ninguna mascota se va sin su proxima cita" (Victor, 27 dic 2026) ──
+// Si el servicio no tiene plazo en la tabla, se pregunta a quien atiende; si lo
+// deja vacio se le recuerda una vez la regla antes de seguir sin cita.
+function pedirDiasProximaCita(mascota) {
+  const q = "\xBFEn cu\xE1ntos d\xEDas deber\xEDa volver " + (mascota || "la mascota") + "?";
+  let dias = parseInt(window.prompt("Este servicio no tiene una fecha de regreso autom\xE1tica.\n\n" + q, ""), 10);
+  if (!(Number.isFinite(dias) && dias > 0)) {
+    dias = parseInt(window.prompt("Ninguna mascota se va sin su pr\xF3xima cita.\n\n" + q +
+      "\n(d\xE9jalo vac\xEDo solo si de verdad no tiene que volver)", ""), 10);
+  }
+  return Number.isFinite(dias) && dias > 0 ? dias : null;
+}
+// Quien atiende la cita: el groomer los baños; la doctora lo demas. Con
+// "Valentina" (ya no labora) la cita no salia en la Agenda de la doctora.
+const empleadoDeCita = (tipo) => tipo === "grooming" ? "Alexander" : "Naylan";
+// Deja la cita de verdad en la Agenda (asi el aviso del dia antes tambien la
+// recuerda) y devuelve la proxima cita para el mensaje.
+function agendarCitaManual({ mascota, fechaBase, dias, label, clientes, setCitas, propietario, telefono, origen }) {
+  const fechaProx = evitarDomingo(sumarDias(fechaBase || hoy(), dias));
+  const pc = { fecha: fechaProx, hora: "10:00", label: label || "Pr\xF3xima cita", agendada: true };
+  if (typeof setCitas === "function") {
+    const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === String(mascota || "").toLowerCase().trim());
+    const cita = {
+      id: Date.now(), fecha: fechaProx, hora: "10:00",
+      nombreMascota: mascota || "", nombreCliente: (cli && cli.nombrePropietario) || propietario || "",
+      telefono: String((cli && cli.telefono) || telefono || "").replace(/\D/g, ""),
+      servicio: pc.label, tipo: "consulta", empleado: empleadoDeCita("consulta"), estado: "pendiente", precio: 0,
+      notas: "Agendada a mano " + (origen || "al avisar por WhatsApp") + " el " + hoy() + " (" + dias + " d\xEDas)"
+    };
+    setCitas((prev) => [...(prev || []), cita]);
+    upsertOne("pc_citas", cita).catch((e) => console.warn("[agendarCitaManual]", e));
+  }
+  return pc;
+}
+// Proxima cita para un WhatsApp de "mascota lista" o de factura: la ya agendada,
+// la de la tabla segun lo que se hizo (con la edad de la ficha) o, si no hay
+// plazo, la que diga quien atiende. Devuelve null solo si lo dejan vacio dos veces.
+function proximaCitaParaWA({ mascota, fecha, texto, items, citas, setCitas, clientes }) {
+  const m = String(mascota || "").trim();
+  const pc = proximaCitaDeFactura({ mascota: m, fecha: fecha || hoy(), items: items || [], servicio: texto || "" }, citas, clientes);
+  if (pc) return pc;
+  const dias = pedirDiasProximaCita(m);
+  if (!dias) return null;
+  return agendarCitaManual({ mascota: m, fechaBase: fecha, dias, label: sinEmoji(String(texto || "Pr\xF3xima cita")).slice(0, 80), clientes, setCitas });
+}
+// La ultima visita de una mascota (sus ventas de ese dia) para saber que se le hizo.
+function ultimaVisitaMascota(mascota, ventas) {
+  const m = String(mascota || "").toLowerCase().trim();
+  if (!m) return null;
+  const suyas = (ventas || []).filter((v) => String(v.cliente || "").toLowerCase().trim() === m && v.fecha);
+  if (!suyas.length) return null;
+  const fecha = suyas.map((v) => String(v.fecha).slice(0, 10)).sort().pop();
+  const delDia = suyas.filter((v) => String(v.fecha).slice(0, 10) === fecha);
+  const items = [];
+  delDia.forEach((v) => { const its = typeof parseItemsFactura === "function" ? parseItemsFactura(v.items) : []; if (its.length) items.push(...its); else items.push({ nombre: v.servicio || v.descripcion || "" }); });
+  return { fecha, items, texto: delDia.map((v) => v.servicio || v.descripcion || "").join(" + ") };
 }
 const TIPOS_SEGUIMIENTO = [
   { id: "bano_medicado", label: "Ba\xF1o medicado", color: "#9b59b6", icono: "\u{1F6C1}", frecDefault: 14, area: "grooming", detecta: /ba[\u00F1n]o.*medicad|medicad.*ba[\u00F1n]o/i },
@@ -12882,7 +12964,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       telefono: tel,
       servicio: proxCita.label,
       tipo: proxCita.tipo,
-      empleado: proxCita.tipo === "grooming" ? "Alexander" : "Valentina",
+      empleado: empleadoDeCita(proxCita.tipo),
       estado: "pendiente",
       precio: 0,
       notas: "Agendada autom\xE1ticamente al facturar el " + (proxCita.desde || hoy())
@@ -13109,7 +13191,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     setUsaPaquete(false);
     setChequeoHecho(null);
     setChequeoDe(area === "grooming" && cliente ? { mascota: cliente, fecha } : null);
-    const sug = proximaCitaSugerida(descripcion, fecha);
+    const sug = proximaCitaSugerida(descripcion, fecha, edadSemanasMascota(cliente, clientes, fecha));
     setProxCita(sug ? { ...sug, mascota: cliente || "", hora: "10:00", telefono: notifTel, desde: fecha } : null);
     setProxCitaOk("");
     setTimeout(() => setNotifExito(null), 6e3);
@@ -13280,7 +13362,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     display: "flex",
     gap: 12,
     alignItems: "center"
-  } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\u2705"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, fontSize: 13, color: "#065f46" } }, /* @__PURE__ */ React.createElement("strong", null, "Venta registrada"), " \u2014 ", notifExito.cliente, " \xB7 ", notifExito.area, " \xB7 RD$ ", notifExito.total.toLocaleString("es-DO")), /* @__PURE__ */ React.createElement("button", { onClick: () => { const iLst = (notifExito.items || []).map(i => { const dto = i.descPct > 0 ? " (-" + i.descPct + "%)" : ""; return "\u2022 " + i.nombre + dto + ": RD$" + (i.subtotal || i.precio || 0).toLocaleString("es-DO"); }).join("\n"); const msg = "\ud83d\udc3e *\xA1Bienvenido/a a PetColinas!* \ud83d\udc3e\n\nHola *" + notifExito.cliente + "*, te confirmamos tu servicio de hoy:\n\n" + (iLst || ("\u2022 " + (notifExito.servicio || notifExito.area) + ": RD$" + notifExito.total.toLocaleString("es-DO"))) + "\n\n*Total: RD$" + notifExito.total.toLocaleString("es-DO") + "*\n\n\xA1Gracias por confiar en PetColinas! \ud83d\udc36\ud83d\udc31"; abrirWA(notifExito.telefono || "", msg); }, style: { background: "#25D366", color: "#fff", border: "none", borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, "\ud83d\udcac WhatsApp"), /* @__PURE__ */ React.createElement(
+  } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\u2705"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, fontSize: 13, color: "#065f46" } }, /* @__PURE__ */ React.createElement("strong", null, "Venta registrada"), " \u2014 ", notifExito.cliente, " \xB7 ", notifExito.area, " \xB7 RD$ ", notifExito.total.toLocaleString("es-DO")), /* @__PURE__ */ React.createElement("button", { onClick: () => { const iLst = (notifExito.items || []).map(i => { const dto = i.descPct > 0 ? " (-" + i.descPct + "%)" : ""; return "\u2022 " + i.nombre + dto + ": RD$" + (i.subtotal || i.precio || 0).toLocaleString("es-DO"); }).join("\n"); let msg = "\ud83d\udc3e *\xA1Bienvenido/a a PetColinas!* \ud83d\udc3e\n\nHola *" + notifExito.cliente + "*, te confirmamos tu servicio de hoy:\n\n" + (iLst || ("\u2022 " + (notifExito.servicio || notifExito.area) + ": RD$" + notifExito.total.toLocaleString("es-DO"))) + "\n\n*Total: RD$" + notifExito.total.toLocaleString("es-DO") + "*\n\n\xA1Gracias por confiar en PetColinas! \ud83d\udc36\ud83d\udc31"; msg += bloqueProximaCitaWA(proximaCitaParaWA({ mascota: notifExito.cliente, fecha: notifExito.fecha, texto: notifExito.servicio, items: notifExito.items, citas, setCitas, clientes }), notifExito.cliente); abrirWA(notifExito.telefono || "", msg); }, style: { background: "#25D366", color: "#fff", border: "none", borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, "\ud83d\udcac WhatsApp"), /* @__PURE__ */ React.createElement(
     "button",
     {
       onClick: () => setNotifExito(null),
@@ -18129,7 +18211,12 @@ function CRM({ clientes, setClientes, deleteCliente, onVirtualFusion, ventas, se
   outline: true,
   onClick: () => {
     const tel = (c.telefono || "").replace(/\D/g, "");
-    abrirWA(tel, msgMascotaLista(c));
+    // Ninguna mascota se va sin su proxima cita (Victor, 27 dic 2026): sale de lo
+    // que se le hizo en su ultima visita, con el enlace de Google Calendar.
+    const mascota = c.nombreMascota || c.nombremascota || "";
+    const vis = ultimaVisitaMascota(mascota, ventas) || { fecha: hoy(), items: [], texto: "" };
+    const pc = proximaCitaParaWA({ mascota, fecha: vis.fecha, texto: vis.texto, items: vis.items, citas, setCitas, clientes });
+    abrirWA(tel, msgMascotaLista(c, bloqueProximaCitaWA(pc, mascota)));
   }
 }, "\u2705 Mascota Lista"),
 /* Botón Facturación */
@@ -20639,31 +20726,8 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
   function bloqueProximaDeVenta(v) {
     if (!conProximaCita || !v) return "";
     const mascota = String(v.cliente || "").trim();
-    const f = { mascota, fecha: v.fecha, items: parseItemsFactura(v.items), servicio: v.servicio || v.descripcion || "" };
-    let pc = proximaCitaDeFactura(f, citas);
-    if (!pc) {
-      const resp = window.prompt(
-        "Este servicio no tiene una fecha de regreso autom\xE1tica.\n\n" +
-        "\xBFEn cu\xE1ntos d\xEDas deber\xEDa volver " + (mascota || "la mascota") + "? " +
-        "(deja vac\xEDo para enviar el mensaje sin pr\xF3xima cita)", "");
-      const dias = parseInt(resp, 10);
-      if (!(Number.isFinite(dias) && dias > 0)) return "";
-      const fechaProx = evitarDomingo(sumarDias(v.fecha || hoy(), dias));
-      const label = sinEmoji(String(v.servicio || v.descripcion || "Pr\xF3xima cita"));
-      pc = { fecha: fechaProx, hora: "10:00", label, agendada: true };
-      if (typeof setCitas === "function") {
-        const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === mascota.toLowerCase());
-        const citaManual = {
-          id: Date.now(), fecha: fechaProx, hora: "10:00",
-          nombreMascota: mascota, nombreCliente: (cli && cli.nombrePropietario) || "",
-          telefono: String((cli && cli.telefono) || "").replace(/\D/g, ""),
-          servicio: label, tipo: "consulta", empleado: usuario.nombre, estado: "pendiente", precio: 0,
-          notas: "Agendada a mano al avisar por WhatsApp el " + hoy() + " (" + dias + " d\xEDas)"
-        };
-        setCitas((prev) => [...(prev || []), citaManual]);
-        upsertOne("pc_citas", citaManual).catch((e) => console.warn("[FacturarEmpleado proxima cita]", e));
-      }
-    }
+    const pc = proximaCitaParaWA({ mascota, fecha: v.fecha, texto: v.servicio || v.descripcion || "",
+      items: parseItemsFactura(v.items), citas, setCitas, clientes });
     return bloqueProximaCitaWA(pc, mascota);
   }
   const [sugEditKey, setSugEditKey] = React.useState(null);   // linea de la edicion con el desplegable abierto
@@ -25082,6 +25146,16 @@ function Agenda({ citas: citasArg = [], setCitas, deleteCita, clientes = [], ven
     cerrarModal();
   };
 
+  // Proxima cita en el aviso de "lista" (Victor, 27 dic 2026): lo que dice la cita
+  // mas lo que se facturo ese dia a esa mascota.
+  const bloqueListaAgenda = (cita) => {
+    const mascota = cita.nombreMascota || "";
+    const fecha = String(cita.fecha || hoy()).slice(0, 10);
+    const delDia = (ventas || []).filter((v) => String(v.cliente || "").toLowerCase().trim() === mascota.toLowerCase().trim() && String(v.fecha || "").slice(0, 10) === fecha);
+    const texto = [cita.servicio || "", ...delDia.map((v) => v.servicio || v.descripcion || "")].filter(Boolean).join(" + ");
+    const pc = proximaCitaParaWA({ mascota, fecha, texto, citas: citasArg, setCitas, clientes });
+    return bloqueProximaCitaWA(pc, mascota);
+  };
   const generarMensajeWA = (tipo, cita) => {
     const n = cita.nombreCliente||"cliente", m = cita.nombreMascota||"tu mascota";
     const f = cita.fecha ? parseFecha(cita.fecha).toLocaleDateString("es-DO",{weekday:"long",day:"numeric",month:"long"}) : "";
@@ -25092,7 +25166,7 @@ function Agenda({ citas: citasArg = [], setCitas, deleteCita, clientes = [], ven
       recordatorio:    `¡Hola ${n}! 🐾 Te recordamos que *mañana* tienes cita de *${m}* en *PetColinas* a las *${h}*.\n\n🔧 Servicio: ${srv}\n\n¡No olvides venir! 😊`,
       recordatorio_hoy:`¡Buenos días ${n}! 🌞 Hoy tienes cita de *${m}* en *PetColinas* a las *${h}*.\n\n🔧 Servicio: ${srv}\n\n¡Te esperamos! 🐾`,
       recordatorio_2h: `¡Hola ${n}! 🐾 En *2 horas* tienes cita de *${m}* en *PetColinas* (${h}).\n\n¡Te esperamos pronto! 😊`,
-      lista:           `¡Hola ${n}! 🎉 *${m}* ya está lista para ser recogida 🐾\n\n💰 Total a pagar: *${pre}*\n\n¡Puedes pasar cuando gustes! Estamos en Plaza Las Colinas 📍` + lineaResenaGoogle(),
+      lista:           `¡Hola ${n}! 🎉 *${m}* ya está lista para ser recogida 🐾\n\n💰 Total a pagar: *${pre}*\n\n¡Puedes pasar cuando gustes! Estamos en Plaza Las Colinas 📍` + (tipo === "lista" ? bloqueListaAgenda(cita) : "") + lineaResenaGoogle(),
       reagendar:       `¡Hola ${n}! 🙏 Necesitamos reagendar la cita de *${m}* del *${f}* a las *${h}*.\n\nPor favor escríbenos para coordinar. Disculpa los inconvenientes 😊`
     };
     return msgs[tipo] || "";

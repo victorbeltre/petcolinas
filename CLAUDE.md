@@ -459,6 +459,18 @@ Cadencia corregida ese dia (afecta tambien al admin): "vacunas" contenia "unas" 
 "Baño y corte" a 28 dias (ahora la regla de grooming va con limites de palabra); el
 "Refuerzo anual (consulta + ...)" ya no cae en control a 30 dias; "Mi primera vacuna" = 21 dias.
 
+## NINGUNA MASCOTA SE VA SIN SU PROXIMA CITA (27 dic 2026, Victor) — EN PRUEBA hasta su si
+Tabla `CADENCIA_SERVICIO` rehecha con la fuente de cada plazo (WSAVA 2024, AAHA 2022, AAFP 2020,
+ESCCAP, ISCAID 2020, ACVIM 2002, fichas tecnicas; "practica clinica" donde no hay guia). Con la
+fecha de nacimiento de la ficha (`edadSemanasMascota`), quintuple/sextuple/triple/leucemia y
+bordetella/giardia a menores de 16 semanas = 21 dias; desparasitacion a menores de 26 semanas = 30.
+Todos los WhatsApp de "mascota lista" y de factura llevan la proxima cita + Google Calendar
+(`proximaCitaParaWA` + `bloqueProximaCitaWA`): Facturas (admin), Ventas "Venta registrada" (admin y
+doctora), CRM "Mascota Lista", Agenda "lista" (admin y doctora) y Facturar de la doctora. Sin plazo
+en la tabla se pregunta y, si lo dejan vacio, se recuerda la regla una vez (`pedirDiasProximaCita`);
+la cita queda en la Agenda a nombre de Naylan/Alexander (`empleadoDeCita`; antes "Valentina", que
+no salia en la Agenda de la doctora).
+
 ## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
 Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las
 ventas GUARDADAS: al agregarle un desenrede (690) a un baño (800) en el formulario, la devuelta se

@@ -381,7 +381,7 @@ render("ModalHemograma (foto)", sandbox.ModalHemograma, {
   const sg2 = ev('seguimientoAntiparasitario("Rocky", "2026-10-23", detectarAntiparasitario("NexGard Spectra"), "")');
   if (sg2.proximaFecha !== "2026-11-27" || sg2.tipo !== "desparasitacion") fallo("recordatorio automatico de Spectra mal armado: " + JSON.stringify(sg2));
   // La cadencia de citas: el producto con plazo propio gana sobre el generico.
-  [["Bravecto antipulgas", 90], ["Ferox antipulgas", 90], ["NexGard Spectra", 35], ["NexGard", 30]].forEach(([txt, d]) => {
+  [["Bravecto antipulgas", 84], ["Ferox antipulgas", 90], ["NexGard Spectra", 35], ["NexGard", 30]].forEach(([txt, d]) => {
     const r = ev(`proximaCitaSugerida(${JSON.stringify(txt)}, "2026-10-23")`);
     if (!r || r.dias !== d) fallo(`proximaCitaSugerida("${txt}") sugiere ${r && r.dias} dias, se esperaban ${d}`);
   });
@@ -493,14 +493,27 @@ render("CampanaResenas", sandbox.CampanaResenas, { clientes, ventas, firmaPorDef
   const sug = enVM("proximaCitaSugerida");
   const lbl = (t) => { const r = sug(t, "2026-12-22"); return r ? r.label + "/" + r.dias : "null"; };
   const casos = [
-    ["Refuerzo anual ( consulta + muestra + vacunas: quintuple, bordetella y rabia)", "Refuerzo de vacuna/365"],
+    ["Refuerzo anual ( consulta + muestra + vacunas: quintuple, bordetella y rabia)", "Refuerzo anual de vacunas/365"],
     ["Mi primera vacuna canina", "Siguiente dosis de vacuna/21"],
-    ["Vacuna rabia", "Refuerzo de vacuna/365"],
-    ["Consulta", "Control veterinario/30"],
+    ["Vacuna rabia", "Refuerzo de rabia/365"],
+    ["Vacuna quíntuple", "Refuerzo de vacuna/365"],
+    ["Consulta", "Control de la consulta/14"],
+    ["Consulta + Vacuna rabia", "Refuerzo de rabia/365"],
+    ["Hemograma", "Control con resultados/14"],
+    ["Limpieza de heridas pequeña", "Curación de la herida/3"],
+    ["Aplicación Doxiciclina", "Control al terminar la doxiciclina/28"],
+    ["Aplicación albendazol", "Desparasitación/90"],
+    ["Bravecto 10-20 kg", "Refuerzo de Bravecto/84"],
     ["Baño pequeño", "Baño y corte/28"],
-    ["Corte de uñas", "Baño y corte/28"],
-    ["Hemograma", "null"],
+    ["Baño medicado", "Baño medicado/7"],
+    ["Corte de uñas mas pulido", "Baño y corte/28"],
+    ["Sedación consciente", "null"],
   ];
+  // Cachorro de 10 semanas: la quintuple pide la siguiente dosis a las 3 semanas.
+  const cach = sug("Vacuna quíntuple", "2026-12-22", 10);
+  if (!cach || cach.dias !== 21) errores.push("proxima cita: quintuple a un cachorro de 10 semanas debe dar 21 dias, dio " + (cach && cach.dias));
+  const adulto = sug("Vacuna quíntuple", "2026-12-22", 60);
+  if (!adulto || adulto.dias !== 365) errores.push("proxima cita: quintuple a un adulto debe dar 365 dias");
   for (const [t, esperado] of casos) if (lbl(t) !== esperado) errores.push("proxima cita: \"" + t + "\" debe dar " + esperado + ", dio " + lbl(t));
   const b = enVM("bloqueProximaCitaWA")({ fecha: "2027-01-10", hora: "15:30", label: "Control" }, "Rocky");
   if (!/calendar\.google\.com\/calendar\/render\?/.test(b) || !/20270110T193000Z/.test(b)) errores.push("proxima cita: el enlace de Google Calendar no sale o no esta a la hora de RD");
