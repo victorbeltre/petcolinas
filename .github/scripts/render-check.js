@@ -324,6 +324,12 @@ render("Gastos", sandbox.Gastos, {
   const sobran = Object.keys(r.valores).filter((k) => !(k in esp));
   if (sobran.length) f("valoresDeTextoLab saco valores que el PDF no tiene como prueba: " + sobran.join(", "));
   if (r.fecha !== "22/12/2026" || r.especie !== "perro" || !/2 MESES/.test(r.edad)) f("no tomo fecha/especie/edad del encabezado del PDF");
+  // Nada se pierde sin avisar: un renglon con forma de resultado que no se paso a la
+  // hoja sale en sinUsar (el informe completo de Nieves traia MPV y no salia).
+  const r2 = sandbox.valoresDeTextoLab(["NIEVES RAMIREZ(CANINO) 26114091907", "MPV 11.1 9.0 a 12.8 fL", "RETICULOCITOS 1.2 0.5 a 1.5 %", "Muestra tomada: PROLONGACION 27"]);
+  if (!r2.valores.vpm || r2.valores.vpm.valor !== "11.1") f("el VPM (MPV) del PDF no se paso a la hoja");
+  if (JSON.stringify(r2.sinUsar) !== JSON.stringify(["RETICULOCITOS 1.2 0.5 a 1.5 %"])) f("sinUsar debe listar solo los renglones de resultado que no se pasaron: " + JSON.stringify(r2.sinUsar));
+  if ((r.sinUsar || []).length) f("en el PDF de Luna quedaron renglones sin usar: " + JSON.stringify(r.sinUsar));
   // Rango de perro, no el del laboratorio: plaquetas 63 = Bajo; hematocrito 29.7 = Bajo
   // (el lab, con rango de humano, lo daba normal).
   const filas = sandbox.filasHemograma({ plaq: "63", hto: "29.7", hb: "15", vcm: "61,5" }, true);

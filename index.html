@@ -17029,7 +17029,9 @@ const LAB_ANALITOS = [
   { clave: "baso_pct", dif: "baso", modo: "pct", nombre: "Basófilos (%)", grupo: "Serie blanca", unidad: "%", perro: [0, 1] },
   { clave: "baso_abs", dif: "baso", modo: "abs", nombre: "Basófilos (absoluto)", grupo: "Serie blanca", unidad: "x10^3/µL", perro: [0, 0.14] },
   { clave: "normo", nombre: "Normoblastos", grupo: "Serie blanca", unidad: "%", perro: null, alias: [/^NORMOBLASTOS\b/, /^ERITROBLASTOS\b/] },
-  { clave: "plaq", nombre: "Plaquetas", grupo: "Plaquetas", unidad: "x10^3/µL", perro: [211, 621], alias: [/^PLAQUETAS\b/, /^PLT\b/, /^TROMBOCITOS\b/] }
+  { clave: "plaq", nombre: "Plaquetas", grupo: "Plaquetas", unidad: "x10^3/µL", perro: [211, 621], alias: [/^PLAQUETAS\b/, /^PLT\b/, /^TROMBOCITOS\b/] },
+  // Merck no trae rango de VPM para perro: sale el valor sin rango (no se inventa).
+  { clave: "vpm", nombre: "VPM (volumen plaquetario medio)", grupo: "Plaquetas", unidad: "fL", perro: null, alias: [/^MPV\b/, /^VPM\b/] }
 ];
 // Las familias del diferencial: el mismo nombre viene en % o en absoluto.
 const LAB_DIFERENCIAL = {
@@ -17083,7 +17085,7 @@ async function lineasDeTextoPDF(file) {
 // renglon de donde salio, para que el personal lo compare. Solo lo que el PDF trae.
 function valoresDeTextoLab(lineas) {
   const L = (lineas || []).map((raw) => ({ raw: String(raw), n: normLab(raw) }));
-  const valores = {};
+  const valores = {}, sinUsar = [];
   const esRotulo = (n) => LAB_ANALITOS.some((a) => (a.alias || []).some((r) => r.test(n))) ||
     Object.values(LAB_DIFERENCIAL).some((rs) => rs.some((r) => r.test(n))) || LAB_MORFOLOGIA.some((m) => n.startsWith(m));
   const numeroTras = (resto) => { const m = resto.match(/(?:^|[\s(:])(\d+(?:[.,]\d+)?)(?![\d.,]*[A-Z])/); return m ? m[1] : ""; };
@@ -17111,7 +17113,7 @@ function valoresDeTextoLab(lineas) {
       }
     }
     if (def && m) {
-      if (valores[def.clave]) return;
+      if (valores[def.clave]) { sinUsar.push(ln.raw); return; }
       const v = numeroTras(ln.n.slice(m[0].length));
       if (v) valores[def.clave] = { valor: v, linea: ln.raw };
       return;
@@ -17123,14 +17125,19 @@ function valoresDeTextoLab(lineas) {
       const palabras = ln.raw.trim().split(/\s+/), nw = morf.split(" ").length;
       const v = palabras.slice(nw).join(" ").trim();
       if (v) valores[clave] = { valor: v, linea: ln.raw, morfologia: morf, texto: true };
+      return;
     }
+    // Un renglon con forma de resultado (nombre y numero) que no se paso a la hoja:
+    // se le muestra al personal para que nada se pierda sin que lo sepa.
+    const r = ln.n.match(/^([A-Z][A-Z .()#%\/-]{1,40}?)\s+(\d+(?:[.,]\d+)?)(?:\s|$)/);
+    if (r && !/:/.test(r[1]) && r[2].replace(/[.,]/g, "").length < 7 && !/^(CODIGO|PAGINA|MUESTRA|TEL|CED|FEC|DIR)/.test(r[1])) sinUsar.push(ln.raw);
   });
   const todo = L.map((x) => x.n).join("\n");
   const fm = todo.match(/COLECCION:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/) || todo.match(/FECHA DE (?:TOMA|MUESTRA|RECOLECCION):?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
   const em = todo.match(/EDAD:?\s*(\d+\s*(?:DIAS?|SEMANAS?|MES(?:ES)?|ANOS?))/);
   const nm = todo.match(/NAC\.?:?\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
   const especie = /\(CANINO\)|ESPECIE:?\s*CANIN|\bCANINO\b|\bPERRO\b/.test(todo) ? "perro" : (/\(FELINO\)|\bFELINO\b|\bGATO\b/.test(todo) ? "gato" : "");
-  return { valores, fecha: fm ? fm[1] : "", edad: em ? em[1] : "", nacimiento: nm ? nm[1] : "", especie };
+  return { valores, sinUsar, fecha: fm ? fm[1] : "", edad: em ? em[1] : "", nacimiento: nm ? nm[1] : "", especie };
 }
 
 // dd/mm/aaaa -> aaaa-mm-dd (para el campo de fecha); vacio si no se entiende.
@@ -17461,6 +17468,8 @@ function ModalHemograma({ paginas, lectura, cliente, ocupado, onCerrar, onGuarda
           lec.conTexto && nLeidos
             ? "Copi\u00E9 " + nLeidos + " valores tal cual vienen en el texto del PDF. Comp\u00E1ralos uno por uno con el original de la izquierda antes de generar."
             : "Este documento no trae texto que se pueda copiar (es una foto o un escaneo). Escribe cada valor mirando el original de la izquierda."),
+        (lec.sinUsar || []).length > 0 && E("div", { style: { fontSize: 12, marginTop: 6, color: "#d45f1e", fontWeight: 600, lineHeight: 1.4 } },
+          "El PDF trae " + lec.sinUsar.length + " rengl\u00F3n(es) que la hoja no incluye. Si alguno es un resultado, escr\u00EDbelo en Observaciones: " + lec.sinUsar.join(" \u00B7 ")),
         !conRangos && E("div", { style: { fontSize: 12, marginTop: 4, color: "#c0392b", fontWeight: 600 } },
           "Solo hay rangos de PERRO cargados. Este paciente no figura como perro: la hoja saldr\u00E1 sin rangos normales.")),
       E("div", { style: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 18px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 } },

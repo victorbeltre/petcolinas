@@ -179,6 +179,11 @@ GB 5-14.1, Neut 58-85% / 2.9-12, Bandas 0-3% / 0-0.45, Linf 8-21% / 0.4-2.9, Mon
 Eos 0-9% / 0-1.3, Baso 0-1% / 0-0.14, Plaq 211-621. Menor de 6 meses: nota de cachorro (serie roja
 mas baja). GATOS u otra especie: NO hay rangos cargados (lo decide Victor); la hoja sale sin rango y
 lo dice. El % o absoluto del diferencial se decide por el renglon ("(#)" o 10^3 = absoluto).
+VPM/MPV sale sin rango (Merck no lo trae). Todo renglon del PDF con forma de resultado que no
+entra en la hoja (`sinUsar`) se le muestra en naranja al personal antes de generar (27 dic 2026:
+el informe completo de Nieves traia MPV y eosinofilos/basofilos que la primera version no mostraba).
+OJO: Referencia publica primero un informe PARCIAL (22 dic: Akira y Nieves sin diferencial ni
+plaquetas) y despues el completo en su portal: subir siempre el informe final.
 Se guardan 2 archivos en el bucket privado `laboratorios`: original y PDF ya generado; la fila de
 `pc_lab_resultados` guarda en `datos` los valores, su estado y de donde salieron (texto_pdf o
 escrito_a_mano). Los hemogramas viejos (formato imagen) siguen abriendose igual. La Edge Function
