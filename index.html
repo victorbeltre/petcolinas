@@ -9846,7 +9846,7 @@ function PetColinasApp({ session, onLogout }) {
     tab === "llamadas" && React.createElement(Llamadas, null),
     tab === "whatsapp" && React.createElement(PantallaWhatsApp, null),
     tab === "cobros" && React.createElement(Cobros, { ventas, setVentas, clientes: todosClientes }),
-    tab === "planes" && React.createElement(Planes, { paquetes, setPaquetes, clientes: todosClientes, ventas, setVentas }),
+    tab === "planes" && React.createElement(Planes, { paquetes, setPaquetes, clientes: todosClientes, ventas, setVentas, tarifasVet }),
     tab === "caja" && React.createElement(CierreCaja, null),
     tab === "candidatos" && React.createElement(Candidatos, null),
     tab === "resenas" && React.createElement(CampanaResenas, { clientes: todosClientes, ventas, firmaPorDefecto: "Victor" }),
@@ -10055,8 +10055,27 @@ const TIPOS_SEGUIMIENTO = [
   { id: "bano_regular", label: "Ba\xF1o regular", color: "#2980b9", icono: "\u{1F6BF}", frecDefault: 21, area: "grooming", detecta: /ba[\u00F1n]o/i },
   { id: "control_vet", label: "Control veterinario", color: "#1a4fa0", icono: "\u{1FA7A}", frecDefault: 180, area: "veterinaria", detecta: /consulta|control|revisi[\u00F3o]n/i },
   { id: "antipulgas", label: "Antipulgas/garrapatas", color: "#c0392b", icono: "\u{1F99F}", frecDefault: 30, area: "farmacia", detecta: /nex ?gard|bravecto|ferox|frontline|simparica|pipeta|spot ?on|antipulga|garrapat|fiprostar|protek/i },
+  { id: "como_siguio", label: "\xBFC\xF3mo sigui\xF3?", color: "#0f766e", icono: "\u{1F49A}", frecDefault: 2, area: "veterinaria", detecta: null },
+  { id: "control_post_consulta", label: "Control post-consulta", color: "#1a4fa0", icono: "\u{1FA7A}", frecDefault: 30, area: "veterinaria", detecta: null },
   { id: "otro", label: "Otro", color: "#7f8c8d", icono: "\u{1F4CB}", frecDefault: 30, area: "farmacia", detecta: null }
 ];
+// Mensaje de "¿como siguio?" 2 dias despues de una consulta. Una sola vez (frecuencia 0
+// no se repite: al marcarlo Hecho se cierra). Sin telefono igual se crea, para que se vea.
+const DIAS_COMO_SIGUIO = 2;
+function seguimientoComoSiguio(mascota, fechaConsulta, cli) {
+  if (!mascota) return null;
+  const f = String(fechaConsulta || hoy()).slice(0, 10);
+  return { id: Date.now() + 2, mascota, propietario: (cli && cli.nombrePropietario) || "", telefono: (cli && cli.telefono) || "",
+    tipo: "como_siguio", frecuencia: 0, ultimaFecha: f, proximaFecha: sumarDias(f, DIAS_COMO_SIGUIO),
+    notas: "Preguntar c\xF3mo sigui\xF3 despu\xE9s de la consulta del " + f, completado: false, activo: true };
+}
+function mensajeComoSiguio(seg) {
+  const nombre = String(seg.propietario || "").trim().split(/\s+/)[0];
+  const f = String(seg.ultimaFecha || "").slice(0, 10);
+  const cuando = f ? " del " + f.slice(8, 10) + "/" + f.slice(5, 7) : "";
+  return "Hola" + (nombre ? " " + nombre : "") + "! Te escribimos de PetColinas para saber c\xF3mo sigui\xF3 " + seg.mascota +
+    " despu\xE9s de su consulta" + cuando + ". \xBFHa mejorado? Si notas algo que te preocupe, escr\xEDbenos por aqu\xED y la doctora te orienta. \u{1F43E}";
+}
 
 // ─── ANTIPARASITARIOS · RECORDATORIO DE RECOMPRA ────────────────────────────
 // Al vender uno se apunta solo cuándo toca reforzar la protección, para poder
@@ -10466,7 +10485,9 @@ function whatsappMsg(seg) {
     bano_regular: `Hola! ${seg.mascota} ya tiene ${seg.frecuencia} d\xEDas desde su \xFAltimo ba\xF1o \u{1F6BF}. En PetColinas tenemos turnos disponibles con Alexander. \xBFLo agendamos esta semana?`,
     control_vet: `Hola! Le recordamos que ${seg.mascota} tiene su *control veterinario* pendiente en PetColinas \u{1FA7A}. La Dra. Aylein tiene disponibilidad. \xBFLe coordinamos?`,
     antipulgas: `Hola! Es tiempo de renovar la protecci\xF3n antipulgas/garrapatas de ${seg.mascota} \u{1F99F}. En PetColinas tenemos Nexgard, Bravecto y m\xE1s opciones. \xBFNecesita que le apartemos?`,
-    otro: `Hola! Le recordamos que ${seg.mascota} tiene un servicio pendiente en PetColinas: *${seg.notas || seg.tipo}*. Cont\xE1ctenos para coordinar. \xA1Gracias por confiar en nosotros! \u{1F43E}`
+    otro: `Hola! Le recordamos que ${seg.mascota} tiene un servicio pendiente en PetColinas: *${seg.notas || seg.tipo}*. Cont\xE1ctenos para coordinar. \xA1Gracias por confiar en nosotros! \u{1F43E}`,
+    como_siguio: mensajeComoSiguio(seg),
+    control_post_consulta: `Hola! Ya pas\xF3 un mes de la consulta de ${seg.mascota} en PetColinas \u{1FA7A}. Es buen momento para su control y ver c\xF3mo sigue. \xBFLe coordinamos una cita?`
   };
   return encodeURIComponent(textos[seg.tipo] || textos.otro);
 }
@@ -10531,7 +10552,10 @@ function Seguimientos({ seguimientos, setSeguimientos, clientes, ventas, pushHis
     if (pushHistorial) pushHistorial(`Hecho: ${seg.mascota}`, { seguimientos: [...seguimientos] });
     const base = fechaBase && /^\d{4}-\d{2}-\d{2}$/.test(String(fechaBase)) ? String(fechaBase) : hoy();
     const nueva = sumarDias(base, seg.frecuencia);
-    const updated = { ...seg, ultimaFecha: base, proximaFecha: nueva, completado: false };
+    // Los de una sola vez ("¿Como siguio?", frecuencia 0) se cierran: no se repiten.
+    const unaVez = !(Number(seg.frecuencia) > 0);
+    const updated = unaVez ? { ...seg, ultimaFecha: base, completado: true, activo: false }
+                           : { ...seg, ultimaFecha: base, proximaFecha: nueva, completado: false };
     setSeguimientos(seguimientos.map((s) => String(s.id) === String(id) ? updated : s));
     saveSegLocal(updated);
     await upsertOne("pc_seguimientos", updated);
@@ -12827,6 +12851,8 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
   const [progDesp, setProgDesp] = useState(null);
   const [usaPaquete, setUsaPaquete] = useState(false);
   const paqDelCliente = paqueteDe(cliente, paquetes);
+  // Plan preventivo de veterinaria: avisar para no cobrar lo que ya esta pagado.
+  const planPrevCliente = planPreventivoDe(cliente, paquetes);
   const itemsBano = items.filter((i) => BANO_RE.test(String(i.nombre || "")));
   // Aplica o quita el bano del plan. Guarda el precio anterior en el propio item
   // para poder devolverlo si el cajero se arrepiente.
@@ -13050,8 +13076,12 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     // Auto-crear seguimiento si es consulta veterinaria
     if (area === "veterinaria" && descripcion.toLowerCase().includes("consulta") && typeof setSeguimientos === "function") {
       const sigFecha = (() => { try { const d = new Date(fecha); d.setDate(d.getDate()+30); return fechaLocal(d); } catch { return fecha; } })();
-      const seg = { id: Date.now()+1, mascota: cliente, propietario: "", telefono: "", tipo: "control_post_consulta", frecuencia: 30, ultimaFecha: fecha, proximaFecha: sigFecha, notas: "Control post-consulta generado automáticamente", completado: false, activo: true };
-      setSeguimientos(prev => [...prev, seg]);
+      const cliSeg = (clientes || []).find((c) => (c.nombreMascota || "").toLowerCase().trim() === (cliente || "").toLowerCase().trim()) || {};
+      const seg = { id: Date.now()+1, mascota: cliente, propietario: cliSeg.nombrePropietario || "", telefono: cliSeg.telefono || "", tipo: "control_post_consulta", frecuencia: 30, ultimaFecha: fecha, proximaFecha: sigFecha, notas: "Control post-consulta generado automáticamente", completado: false, activo: true };
+      // "¿Como siguio?" a los 2 dias (idea del reel, 27 dic 2026): el cliente siente que
+      // lo acompanamos despues de la puerta, no solo cuando toca volver a cobrarle.
+      const segSiguio = seguimientoComoSiguio(cliente, fecha, cliSeg);
+      setSeguimientos(prev => [...prev, seg, ...(segSiguio ? [segSiguio] : [])]);
     }
     // Antiparasitario (NexGard, Ferox, Bravecto...): se apunta solo cuándo toca
     // reforzar la protección, con los días que dura ESE producto.
@@ -13142,7 +13172,22 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       style: { background: "none", border: "none", cursor: "pointer", fontSize: 18, color: "#92400e" }
     },
     "\u2715"
-  )), paqDelCliente && itemsBano.length > 0 && React.createElement("div", { style: {
+  )), planPrevCliente && React.createElement("div", { style: {
+    background: "#eafaf1", border: "2px solid #1a6b3a", borderRadius: 12, padding: "13px 17px",
+    marginBottom: 16, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap"
+  } },
+    React.createElement("span", { style: { fontSize: 22 } }, "\u{1FA7A}"),
+    React.createElement("div", { style: { flex: 1, minWidth: 230 } },
+      React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1a6b3a" } },
+        cliente + " tiene " + (planPrevCliente.nombre || "un plan preventivo")),
+      React.createElement("div", { style: { fontSize: 12.5, color: "#2f4a3a", marginTop: 2 } },
+        "Ya pagado y pendiente: " + (restantesPlanPreventivo(planPrevCliente).map((it) => it.quedan + " \xD7 " + it.nombre).join(", ") || "nada") +
+        (planPrevCliente.vence ? " \xB7 vence el " + planPrevCliente.vence : "") +
+        ". Si viene por algo de eso, no lo cobres: m\xE1rcalo en Planes.")),
+    typeof setTab === "function" ? React.createElement("button", { onClick: () => setTab("planes"),
+      style: { background: "#1a6b3a", color: "#fff", border: "none", borderRadius: 8,
+               padding: "10px 16px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" } }, "Ir a Planes") : null
+  ), paqDelCliente && itemsBano.length > 0 && React.createElement("div", { style: {
     background: "#e8effd", border: "2px solid #1a4fa0", borderRadius: 12, padding: "13px 17px",
     marginBottom: 16, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap"
   } },
@@ -22342,10 +22387,274 @@ const paqActivo = (p) => {
 function paqueteDe(mascota, paquetes) {
   const k = String(mascota || "").toLowerCase().trim();
   if (!k) return null;
-  return (paquetes || []).find((p) => String(p.mascota || "").toLowerCase().trim() === k && paqActivo(p)) || null;
+  // Solo planes de BANOS: el plan preventivo de veterinaria tiene su propio aviso.
+  return (paquetes || []).find((p) => String(p.mascota || "").toLowerCase().trim() === k && paqActivo(p) && !esPlanPreventivo(p)) || null;
 }
 
-function Planes({ paquetes, setPaquetes, clientes, ventas, setVentas }) {
+// ─── PLAN PREVENTIVO ANUAL (veterinaria, 27 dic 2026) ───────────────────────
+// Idea del reel que mando Victor: no esperar a que la mascota se enferme. Un plan
+// de un ano con vacunas, controles y desparasitacion pagado por adelantado le da
+// al cliente una razon para volver (en 2026, 75 de 96 mascotas de veterinaria
+// vinieron UNA sola vez). Vive en la misma tabla pc_paquetes que los banos: la
+// columna jsonb `incluye` lista cada servicio con cuantos trae y cuantos se usaron.
+// banostotal/banosusados guardan el total de servicios para que paqActivo sirva igual.
+// Los precios salen de las TARIFAS vivas (pc_tarifas, sin ITBIS), nunca escritos aqui
+// salvo como respaldo si la tarifa no aparece.
+const PLANES_PREVENTIVOS = [
+  { id: "prev_perro", nombre: "Plan preventivo anual (perro)", especie: "perro", meses: 12,
+    incluye: [
+      { clave: "vacunas", nombre: "Refuerzo anual de vacunas (qu\xEDntuple, giardia, bordetella y rabia)",
+        tarifa: "Refuerzo anual (qu\xEDntuple+giardia+bordetella+rabia)", respaldo: 4400, cant: 1 },
+      { clave: "control", nombre: "Consulta de control", tarifa: "Consulta", respaldo: 1500, cant: 2 },
+      { clave: "desparasitacion", nombre: "Desparasitaci\xF3n interna", tarifa: "Aplicaci\xF3n albendazol", respaldo: 300, cant: 4 },
+      { clave: "hemograma", nombre: "Hemograma", tarifa: "Hemograma", respaldo: 800, cant: 1 },
+      { clave: "coprologico", nombre: "Coprol\xF3gico", tarifa: "Coprol\xF3gico", respaldo: 600, cant: 1 }
+    ] },
+  { id: "prev_gato", nombre: "Plan preventivo anual (gato)", especie: "gato", meses: 12,
+    incluye: [
+      { clave: "vacunas", nombre: "Refuerzo anual de vacunas felino", tarifa: "Refuerzo anual felino", respaldo: 5700, cant: 1 },
+      { clave: "control", nombre: "Consulta de control", tarifa: "Consulta", respaldo: 1500, cant: 2 },
+      { clave: "desparasitacion", nombre: "Desparasitaci\xF3n interna", tarifa: "Aplicaci\xF3n albendazol", respaldo: 300, cant: 4 },
+      { clave: "hemograma", nombre: "Hemograma", tarifa: "Hemograma", respaldo: 800, cant: 1 }
+    ] }
+];
+// Descuento sugerido por pagar el ano completo. Lo decide Victor; se cambia al vender.
+const PLAN_PREVENTIVO_DESCUENTO = 15;
+
+const normTarifa = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+function precioDeTarifa(nombre, tarifasVet) {
+  const k = normTarifa(nombre);
+  const t = (tarifasVet || []).find((x) => normTarifa(x && x.nombre) === k);
+  const n = t ? Number(t.precio) : NaN;
+  return isFinite(n) && n > 0 ? n : null;
+}
+// Lo que costaria todo por separado, linea por linea, con la tarifa de hoy.
+function valorPlanPreventivo(plan, tarifasVet) {
+  const lineas = (plan && plan.incluye || []).map((it) => {
+    const viva = precioDeTarifa(it.tarifa, tarifasVet);
+    const precio = viva != null ? viva : Number(it.respaldo) || 0;
+    return { ...it, precio, subtotal: precio * (Number(it.cant) || 0), deRespaldo: viva == null };
+  });
+  return { lineas, total: lineas.reduce((n, l) => n + l.subtotal, 0) };
+}
+// Precio con descuento, redondeado a 50 pesos.
+function precioPlanPreventivo(total, descPct) {
+  const d = Math.min(90, Math.max(0, Number(descPct) || 0));
+  return Math.round((Number(total) || 0) * (1 - d / 100) / 50) * 50;
+}
+function incluyeDe(p) {
+  let v = p && p.incluye;
+  if (typeof v === "string") { try { v = JSON.parse(v); } catch (e) { v = null; } }
+  return Array.isArray(v) ? v : null;
+}
+const esPlanPreventivo = (p) => !!incluyeDe(p);
+function planPreventivoDe(mascota, paquetes) {
+  const k = String(mascota || "").toLowerCase().trim();
+  if (!k) return null;
+  return (paquetes || []).find((p) => esPlanPreventivo(p) && paqActivo(p) &&
+    String(p.mascota || "").toLowerCase().trim() === k) || null;
+}
+// Lo que le queda, en palabras: "1 consulta de control, 3 desparasitaciones".
+function restantesPlanPreventivo(p) {
+  return (incluyeDe(p) || []).map((it) => ({ ...it, quedan: Math.max(0, (Number(it.cant) || 0) - (Number(it.usados) || 0)) }))
+    .filter((it) => it.quedan > 0);
+}
+// Marca usado UN servicio del plan. Devuelve el plan nuevo, o null si no le queda.
+function usarServicioPlan(p, clave, fecha) {
+  const inc = incluyeDe(p);
+  if (!inc) return null;
+  const i = inc.findIndex((it) => it.clave === clave);
+  if (i < 0) return null;
+  const it = inc[i];
+  if ((Number(it.usados) || 0) >= (Number(it.cant) || 0)) return null;
+  const nuevo = inc.map((x, j) => j === i
+    ? { ...x, usados: (Number(x.usados) || 0) + 1, fechas: [...(x.fechas || []), String(fecha || hoy()).slice(0, 10)] } : x);
+  return { ...p, incluye: nuevo, banosusados: nuevo.reduce((n, x) => n + (Number(x.usados) || 0), 0) };
+}
+// Deshace el ultimo uso de ese servicio (por si se marco por error).
+function deshacerServicioPlan(p, clave) {
+  const inc = incluyeDe(p);
+  if (!inc) return null;
+  const i = inc.findIndex((it) => it.clave === clave);
+  if (i < 0 || !(Number(inc[i].usados) > 0)) return null;
+  const nuevo = inc.map((x, j) => j === i
+    ? { ...x, usados: Number(x.usados) - 1, fechas: (x.fechas || []).slice(0, -1) } : x);
+  return { ...p, incluye: nuevo, banosusados: nuevo.reduce((n, x) => n + (Number(x.usados) || 0), 0) };
+}
+// La fila nueva de pc_paquetes al vender un plan preventivo.
+function filaPlanPreventivo(plan, mascota, clienteid, precio, fecha) {
+  const inc = plan.incluye.map((it) => ({ clave: it.clave, nombre: it.nombre, cant: it.cant, usados: 0, fechas: [] }));
+  return {
+    id: Date.now(), mascota, clienteid: String(clienteid || ""), nombre: plan.nombre,
+    banostotal: inc.reduce((n, x) => n + x.cant, 0), banosusados: 0,
+    precio: Number(precio) || 0, fecha: fecha || hoy(), vence: paqVence(fecha || hoy(), plan.meses),
+    estado: "activo", notas: "Plan preventivo de " + plan.meses + " meses", incluye: inc
+  };
+}
+
+// Seccion "Plan preventivo anual" dentro de Planes: vender el plan y marcar lo usado.
+function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tarifasVet }) {
+  const E = React.createElement;
+  const [vendiendo, setVendiendo] = React.useState(null);
+  const [busq, setBusq] = React.useState("");
+  const [mascotaSel, setMascotaSel] = React.useState("");
+  const [desc, setDesc] = React.useState(String(PLAN_PREVENTIVO_DESCUENTO));
+  const [precio, setPrecio] = React.useState("");
+  const [formaPago, setFormaPago] = React.useState("Efectivo");
+  const [vista, setVista] = React.useState("activos");
+  const rd = (n) => "RD$ " + Math.round(Number(n) || 0).toLocaleString("es-DO");
+
+  const planes = (paquetes || []).filter(esPlanPreventivo);
+  const activos = planes.filter(paqActivo);
+  const terminados = planes.filter((p) => !paqActivo(p));
+  const cobrado = activos.reduce((n, p) => n + (Number(p.precio) || 0), 0);
+  const serviciosDebidos = activos.reduce((n, p) => n + restantesPlanPreventivo(p).reduce((m, it) => m + it.quedan, 0), 0);
+  const porVencer = activos.filter((p) => p.vence && p.vence <= sumarDias(hoy(), 45));
+
+  const sugerencias = (clientes || [])
+    .filter((c) => c.nombreMascota && (!busq.trim() ||
+      (c.nombreMascota + " " + (c.nombrePropietario || "")).toLowerCase().includes(busq.toLowerCase())))
+    .slice(0, 8);
+
+  function abrir(plan) {
+    const v = valorPlanPreventivo(plan, tarifasVet);
+    setVendiendo(plan.id); setBusq(""); setMascotaSel("");
+    setDesc(String(PLAN_PREVENTIVO_DESCUENTO));
+    setPrecio(String(precioPlanPreventivo(v.total, PLAN_PREVENTIVO_DESCUENTO)));
+  }
+  function vender(plan) {
+    const mascota = String(mascotaSel || "").trim();
+    if (!mascota) { avisar("Selecciona la mascota."); return; }
+    const monto = Number(precio) || 0;
+    if (monto <= 0) { avisar("Pon el precio del plan."); return; }
+    if (planPreventivoDe(mascota, paquetes)) { avisar(mascota + " ya tiene un plan preventivo activo."); return; }
+    const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === mascota.toLowerCase());
+    const fila = filaPlanPreventivo(plan, mascota, cli && cli.id, monto, hoy());
+    setPaquetes((prev) => [...(prev || []), fila]);
+    // Se cobra completo hoy: entra en la caja como cualquier venta de veterinaria.
+    if (typeof setVentas === "function") {
+      setVentas((prev) => [...(prev || []), {
+        id: Date.now() + 1, fecha: hoy(), cliente: mascota, area: "veterinaria",
+        servicio: plan.nombre + " (prepagado)", descripcion: plan.nombre + " (prepagado)",
+        total: monto, comision: 0, formaPago, formapago: formaPago,
+        recibidoPor: "", notas: "Plan preventivo de " + plan.meses + " meses, pagado por adelantado",
+        items: [{ nombre: plan.nombre + " (prepagado)", precio: monto, subtotal: monto, area: "veterinaria", qty: 1 }]
+      }]);
+    }
+    setVendiendo(null); setMascotaSel(""); setBusq("");
+  }
+  function usar(p, clave) {
+    const nuevo = usarServicioPlan(p, clave, hoy());
+    if (!nuevo) { avisar("A ese servicio ya no le quedan usos en el plan."); return; }
+    setPaquetes((prev) => (prev || []).map((x) => String(x.id) === String(p.id) ? nuevo : x));
+  }
+  function deshacer(p, clave) {
+    const nuevo = deshacerServicioPlan(p, clave);
+    if (!nuevo) return;
+    if (!confirm("\xBFDeshacer el \xFAltimo uso marcado?")) return;
+    setPaquetes((prev) => (prev || []).map((x) => String(x.id) === String(p.id) ? nuevo : x));
+  }
+
+  const kpi = (icono, valor, label, sub, color, bg) => E("div", {
+    key: label, style: { background: bg, borderRadius: 14, padding: "14px 16px", borderLeft: "4px solid " + color }
+  },
+    E("div", { style: { fontSize: 19 } }, icono),
+    E("div", { style: { fontSize: 23, fontWeight: 800, color, fontFamily: FUENTE, lineHeight: 1.15 } }, valor),
+    E("div", { style: { fontSize: 11.5, fontWeight: 800, color, marginTop: 3 } }, label),
+    sub ? E("div", { style: { fontSize: 11, color: "#5a6472", marginTop: 2 } }, sub) : null);
+  const inp = { border: "1.5px solid #e0e4e8", borderRadius: 8, padding: "9px 11px", fontSize: 13, outline: "none" };
+
+  return E("div", { style: { marginBottom: 34 } },
+    E("div", { style: { fontWeight: 800, fontSize: 19, marginBottom: 4 } }, "\u{1FA7A} Plan preventivo anual"),
+    E("div", { style: { fontSize: 13, color: "#5a6472", marginBottom: 16 } },
+      "Vacunas, controles y desparasitaci\xF3n de todo el a\xF1o, pagados por adelantado. ",
+      "La mascota no viene solo cuando se enferma: ya tiene sus citas pagadas y una raz\xF3n para volver."),
+    E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(165px,1fr))", gap: 12, marginBottom: 18 } },
+      kpi("\u{1F43E}", activos.length, "Planes activos", "mascotas con su a\xF1o cubierto", "#1a4fa0", "#e8effd"),
+      kpi("\u{1F4B0}", rd(cobrado), "Cobrado por adelantado", "ya est\xE1 en caja", "#1a6b3a", "#eafaf1"),
+      kpi("\u{1F489}", serviciosDebidos, "Servicios que debes", "vacunas, controles y m\xE1s", "#d45f1e", "#fff0e8"),
+      kpi("\u23F3", porVencer.length, "Vencen en 45 d\xEDas", "ofrecer renovarlo", "#c0392b", "#fdeaea")),
+
+    E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 12, marginBottom: 18 } },
+      PLANES_PREVENTIVOS.map((plan) => {
+        const v = valorPlanPreventivo(plan, tarifasVet);
+        const sugerido = precioPlanPreventivo(v.total, PLAN_PREVENTIVO_DESCUENTO);
+        const abierto = vendiendo === plan.id;
+        return E("div", { key: plan.id, style: { background: "#fff", border: "2px solid " + (abierto ? "#1a4fa0" : "#e0e4e8"), borderRadius: 14, padding: "16px 18px" } },
+          E("div", { style: { fontWeight: 800, fontSize: 16 } }, plan.nombre),
+          E("div", { style: { margin: "8px 0", fontSize: 12.5, color: "#3a4a63" } },
+            v.lineas.map((l) => E("div", { key: l.clave, style: { display: "flex", justifyContent: "space-between", gap: 8, padding: "2px 0" } },
+              E("span", null, l.cant + " \xD7 " + l.nombre + (l.deRespaldo ? " *" : "")),
+              E("span", { style: { whiteSpace: "nowrap" } }, rd(l.subtotal))))),
+          E("div", { style: { fontSize: 12.5, color: "#5a6472", borderTop: "1px dashed #e0e4e8", paddingTop: 6 } },
+            "Por separado: ", E("strong", null, rd(v.total)), " \xB7 con " + PLAN_PREVENTIVO_DESCUENTO + "% menos: ",
+            E("strong", { style: { color: "#1a6b3a" } }, rd(sugerido))),
+          v.lineas.some((l) => l.deRespaldo) ? E("div", { style: { fontSize: 11, color: "#b45309", marginTop: 4 } },
+            "* No encontr\xE9 esa tarifa en Servicios; se us\xF3 un precio de respaldo.") : null,
+          abierto
+            ? E("div", { style: { marginTop: 12, paddingTop: 12, borderTop: "1px dashed #e0e4e8" } },
+                E("input", { value: busq, autoFocus: true, placeholder: "Buscar mascota...",
+                  onChange: (e) => { setBusq(e.target.value); setMascotaSel(""); },
+                  style: { ...inp, width: "100%", boxSizing: "border-box" } }),
+                busq.trim() && !mascotaSel ? E("div", { style: { border: "1px solid #e0e4e8", borderRadius: 8, marginTop: 4, maxHeight: 150, overflowY: "auto" } },
+                  sugerencias.length ? sugerencias.map((c) => E("div", {
+                    key: c.id, onClick: () => { setMascotaSel(c.nombreMascota); setBusq(c.nombreMascota); },
+                    style: { padding: "8px 11px", fontSize: 12.5, cursor: "pointer", borderBottom: "1px solid #f2f4f6" }
+                  }, E("strong", null, c.nombreMascota), c.nombrePropietario ? " \xB7 " + c.nombrePropietario : ""))
+                    : E("div", { style: { padding: "8px 11px", fontSize: 12.5, color: "#8a93a0" } }, "Sin resultados")) : null,
+                mascotaSel && planPreventivoDe(mascotaSel, paquetes)
+                  ? E("div", { style: { fontSize: 12, color: "#b8232a", fontWeight: 700, marginTop: 6 } },
+                      "\u26A0\uFE0F " + mascotaSel + " ya tiene un plan preventivo activo.") : null,
+                E("div", { style: { display: "flex", gap: 8, marginTop: 9, flexWrap: "wrap", alignItems: "center" } },
+                  E("label", { style: { fontSize: 12, color: "#5a6472" } }, "Descuento %"),
+                  E("input", { type: "number", value: desc, style: { ...inp, width: 70 },
+                    onChange: (e) => { setDesc(e.target.value); setPrecio(String(precioPlanPreventivo(v.total, e.target.value))); } }),
+                  E("label", { style: { fontSize: 12, color: "#5a6472" } }, "Precio"),
+                  E("input", { type: "number", value: precio, onChange: (e) => setPrecio(e.target.value), style: { ...inp, width: 110 } }),
+                  E("select", { value: formaPago, onChange: (e) => setFormaPago(e.target.value), style: { ...inp, background: "#fff" } },
+                    opcionesMetodoPago("Efectivo", formaPago))),
+                E("div", { style: { display: "flex", gap: 8, marginTop: 10 } },
+                  E("button", { onClick: () => vender(plan),
+                    style: { background: "#1a6b3a", color: "#fff", border: "none", borderRadius: 8, padding: "10px 16px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" } }, "\u2713 Vender y cobrar"),
+                  E("button", { onClick: () => setVendiendo(null),
+                    style: { background: "none", border: "1.5px solid #d1d5db", color: "#5a6472", borderRadius: 8, padding: "10px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" } }, "Cancelar")))
+            : E("button", { onClick: () => abrir(plan),
+                style: { background: "#1a4fa0", color: "#fff", border: "none", borderRadius: 8, padding: "10px 16px", fontSize: 12.5, fontWeight: 800, cursor: "pointer", marginTop: 11 } }, "Vender este plan"));
+      })),
+
+    E("div", { style: { display: "flex", gap: 8, marginBottom: 12 } },
+      [["activos", "Activos (" + activos.length + ")"], ["terminados", "Terminados (" + terminados.length + ")"]].map(([id, lbl]) =>
+        E("button", { key: id, onClick: () => setVista(id),
+          style: { background: vista === id ? "#1a4fa0" : "#fff", color: vista === id ? "#fff" : "#5a6472",
+                   border: "1.5px solid " + (vista === id ? "#1a4fa0" : "#e0e4e8"), borderRadius: 8, padding: "8px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" } }, lbl))),
+    (vista === "activos" ? activos : terminados).length === 0
+      ? E("div", { style: { textAlign: "center", color: "#8a93a0", fontSize: 13, padding: "18px 0" } },
+          vista === "activos" ? "Todav\xEDa no has vendido ning\xFAn plan preventivo." : "Ninguno terminado.")
+      : (vista === "activos" ? activos : terminados).map((p) => {
+          const vencePronto = p.vence && p.vence <= sumarDias(hoy(), 45);
+          return E("div", { key: p.id, style: { background: "#fff", border: "1px solid #e0e4e8",
+              borderLeft: "5px solid " + (vista === "activos" ? (vencePronto ? "#c0392b" : "#1a4fa0") : "#c9c9c9"),
+              borderRadius: 12, padding: "13px 16px", marginBottom: 9 } },
+            E("div", { style: { fontWeight: 800, fontSize: 14.5 } }, p.mascota,
+              E("span", { style: { fontWeight: 500, color: "#5a6472", fontSize: 12.5 } }, "  \xB7 " + (p.nombre || ""))),
+            E("div", { style: { fontSize: 12, color: "#5a6472", marginTop: 3, marginBottom: 8 } },
+              "Comprado el " + String(p.fecha || "").slice(0, 10) + " por " + rd(p.precio),
+              p.vence ? E("span", { style: { color: vencePronto ? "#c0392b" : "#5a6472", fontWeight: vencePronto ? 800 : 500 } }, " \xB7 vence " + p.vence) : null),
+            (incluyeDe(p) || []).map((it) => {
+              const usados = Number(it.usados) || 0, cant = Number(it.cant) || 0;
+              return E("div", { key: it.clave, style: { display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "5px 0", borderTop: "1px solid #f2f4f6" } },
+                E("div", { style: { flex: 1, minWidth: 190, fontSize: 12.5 } }, it.nombre,
+                  E("span", { style: { color: usados >= cant ? "#5a6472" : "#1a4fa0", fontWeight: 800 } }, "  " + usados + " de " + cant),
+                  (it.fechas || []).length ? E("span", { style: { color: "#8a93a0", fontSize: 11.5 } }, "  (" + it.fechas.join(", ") + ")") : null),
+                vista === "activos" && usados < cant ? E("button", { onClick: () => usar(p, it.clave),
+                  style: { background: "#1a4fa0", color: "#fff", border: "none", borderRadius: 8, padding: "6px 12px", fontSize: 11.5, fontWeight: 800, cursor: "pointer" } }, "\u2713 Usar hoy") : null,
+                vista === "activos" && usados > 0 ? E("button", { onClick: () => deshacer(p, it.clave),
+                  style: { background: "none", border: "1px solid #d1d5db", color: "#5a6472", borderRadius: 8, padding: "6px 10px", fontSize: 11.5, fontWeight: 700, cursor: "pointer" } }, "Deshacer") : null);
+            }));
+        }));
+}
+
+function Planes({ paquetes, setPaquetes, clientes, ventas, setVentas, tarifasVet }) {
   const E = React.createElement;
   const [vista, setVista] = React.useState("activos");
   const [vendiendo, setVendiendo] = React.useState(null);   // id del plan del catalogo
@@ -22355,8 +22664,10 @@ function Planes({ paquetes, setPaquetes, clientes, ventas, setVentas }) {
   const [formaPago, setFormaPago] = React.useState("Efectivo");
   const rd = (n) => "RD$ " + Math.round(Number(n) || 0).toLocaleString("es-DO");
 
-  const activos = (paquetes || []).filter(paqActivo);
-  const agotados = (paquetes || []).filter((p) => p && !paqActivo(p));
+  // Los planes de banos; el preventivo de veterinaria va en su propia seccion.
+  const deBanos = (paquetes || []).filter((p) => p && !esPlanPreventivo(p));
+  const activos = deBanos.filter(paqActivo);
+  const agotados = deBanos.filter((p) => p && !paqActivo(p));
   const cobrado = activos.reduce((n, p) => n + (Number(p.precio) || 0), 0);
   const banosDebidos = activos.reduce((n, p) => n + ((Number(p.banostotal) || 0) - (Number(p.banosusados) || 0)), 0);
   const porVencer = activos.filter((p) => p.vence && p.vence <= sumarDias(hoy(), 45));
@@ -22411,7 +22722,8 @@ function Planes({ paquetes, setPaquetes, clientes, ventas, setVentas }) {
     .slice(0, 8);
 
   return E("div", null,
-    E("div", { style: { fontWeight: 800, fontSize: 19, marginBottom: 4 } }, "\u{1F4B3} Planes prepagados"),
+    E(PlanPreventivoSeccion, { paquetes, setPaquetes, clientes, setVentas, tarifasVet }),
+    E("div", { style: { fontWeight: 800, fontSize: 19, marginBottom: 4 } }, "\u{1F4B3} Planes prepagados de ba\xF1os"),
     E("div", { style: { fontSize: 13, color: "#5a6472", marginBottom: 18 } },
       "El promedio es 1.71 ba\xF1os por mascota al a\xF1o cuando deber\xEDan ser 12. ",
       "Con el paquete pagado por adelantado el cliente vuelve, porque la plata ya est\xE1 puesta."),

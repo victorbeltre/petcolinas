@@ -436,6 +436,23 @@ vacio y es OBLIGATORIO (Naylan, Alexander, Laura, Leydeli, Victor): a veces vend
 veces quien esta en caja. Se guarda en recibidopor; el 5% de los productos va a quien vendio (solo
 Naylan y Alexander ganan); los servicios siguen yendo a quien tiene la tarifa. "Cobrado por" es aparte.
 
+## PLAN PREVENTIVO ANUAL Y "¿COMO SIGUIO?" (M46, 27 dic 2026, idea de un reel que mando Victor)
+En 2026, 75 de 96 mascotas de veterinaria vinieron UNA sola vez. Dos piezas para que vuelvan:
+- Planes -> "Plan preventivo anual" (perro y gato): vacunas del ano, 2 consultas de control, 4
+  desparasitaciones, hemograma (+ coprologico el perro), pagado por adelantado. `PLANES_PREVENTIVOS`.
+  Precio = suma de las TARIFAS VIVAS (pc_tarifas, sin ITBIS; respaldo fijo solo si falta la tarifa)
+  menos `PLAN_PREVENTIVO_DESCUENTO` (15% sugerido, editable al vender; lo decide Victor).
+  Se guarda en pc_paquetes con la columna jsonb `incluye` [{clave, nombre, cant, usados, fechas}];
+  banostotal/banosusados = total de servicios (asi paqActivo sirve igual). `paqueteDe` (banos) IGNORA
+  los preventivos. Venderlo crea una venta de veterinaria por el total (entra en Caja). "Usar hoy"
+  marca un servicio (con fecha) y "Deshacer" lo devuelve; NO crea venta ni comision (pendiente de
+  Victor: si la doctora cobra tarifa por los servicios del plan). En Ventas sale un aviso verde si la
+  mascota tiene plan, para no cobrar lo ya pagado.
+- Seguimientos: tras facturar una CONSULTA, ademas del control a 30 dias, se crea "¿Como siguio?" a
+  los 2 dias (`seguimientoComoSiguio`, `mensajeComoSiguio`), con el telefono del CRM. Frecuencia 0 =
+  una sola vez: "Hecho" lo cierra (no lo reprograma). control_post_consulta ya tiene tipo y mensaje
+  propio (antes caia en "otro" y le mandaba al cliente "Control post-consulta generado automaticamente").
+
 ## NUMEROS DE FACTURA (M41, 3 dic 2026)
 Antes cada navegador repartia los numeros de las facturas armadas desde ventas con su propio
 contador (localStorage `pc_fact_nums`): una factura sin guardar tenia numeros distintos en cada
