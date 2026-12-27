@@ -10130,6 +10130,38 @@ function pedirDiasProximaCita(mascota) {
   }
   return Number.isFinite(dias) && dias > 0 ? dias : null;
 }
+// ── "Tenemos que saber la raza de cada mascota" (Victor, 27 dic 2026) ──
+// La raza y el tamaño deciden cada cuanto vuelve a bañarse. Se piden al
+// facturar, cuando el dueño esta delante, solo si la ficha existe y le faltan.
+// Nunca traba la caja: si no lo saben, se sigue (la ficha sale en "Sin raza").
+const faltaDato = (t) => !String(t || "").replace(/[-?.\s]/g, "");
+function mascotaSinRaza(c) {
+  if (!c) return false;
+  if (c.especie && !/perro/i.test(c.especie)) return faltaDato(c.raza);
+  return faltaDato(c.raza) || faltaDato(c.tamano);
+}
+function pedirRazaSiFalta(nombreMascota, clientes, setClientes) {
+  const ficha = fichaMascota(nombreMascota, clientes);
+  if (!ficha || !mascotaSinRaza(ficha)) return;
+  const nombre = ficha.nombreMascota || nombreMascota;
+  const cambios = {};
+  if (faltaDato(ficha.raza)) {
+    const q = "\u{1F43E} \xBFDe qu\xE9 raza es " + nombre + "?\n\n" +
+      "La raza y el tama\xF1o deciden cada cu\xE1nto le toca el pr\xF3ximo ba\xF1o.\nSi no tiene raza definida, escribe: Mestizo";
+    let r = String(window.prompt(q, "") || "").trim();
+    if (!r) r = String(window.prompt("Tenemos que saber la raza de cada mascota.\n\n" + q, "") || "").trim();
+    if (r) cambios.raza = r;
+  }
+  if ((!ficha.especie || /perro/i.test(ficha.especie)) && faltaDato(ficha.tamano)) {
+    const t = String(window.prompt("\xBFDe qu\xE9 tama\xF1o es " + nombre + "?\n\n1 = Peque\xF1o (menos de 10 kg)\n2 = Mediano (10 a 25 kg)\n3 = Grande (m\xE1s de 25 kg)", "") || "").trim();
+    const opc = { "1": "Peque\xF1o (< 10 kg)", "2": "Mediano (10\u201325 kg)", "3": "Grande (> 25 kg)" };
+    if (opc[t]) cambios.tamano = opc[t];
+  }
+  if (!Object.keys(cambios).length) return;
+  const fila = { ...ficha, ...cambios };
+  if (typeof setClientes === "function") setClientes((prev) => (prev || []).map((c) => String(c.id) === String(ficha.id) ? fila : c));
+  else upsertOne("pc_clientes", fila).catch((e) => console.warn("[pedirRazaSiFalta]", e));
+}
 // Quien atiende la cita: el groomer los baños; la doctora lo demas. Con
 // "Valentina" (ya no labora) la cita no salia en la Agenda de la doctora.
 const empleadoDeCita = (tipo) => tipo === "grooming" ? "Alexander" : "Naylan";
@@ -13094,6 +13126,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     // Casi la mitad de la base quedo sin numero y con eso se perdio media
     // cartera: se pide aqui, el unico momento en que el cliente esta delante.
     if (!pedirTelefonoSiFalta()) return;
+    pedirRazaSiFalta(cliente, clientes, setClientes);
     const clienteNorm = cliente.trim().toLowerCase();
     const duplicado = ventas.find((v) => {
       if (!v.fecha || v.fecha !== fecha) return false;
@@ -17777,6 +17810,7 @@ function CRM({ clientes, setClientes, deleteCliente, onVirtualFusion, ventas, se
       if (filtroEspecie === "Perro" && c.especie !== "Perro") return false;
       if (filtroEspecie === "Gato" && c.especie !== "Gato") return false;
       if (filtroEspecie === "Otros" && (!c.especie || ["Perro", "Gato"].includes(c.especie))) return false;
+      if (filtroEspecie === "sinraza" && !mascotaSinRaza(c)) return false;
       if (filtroRaza && filtroRaza.trim()) {
         const qr = filtroRaza.trim().toLowerCase();
         if (!(c.raza || "").toLowerCase().includes(qr)) return false;
@@ -17827,7 +17861,9 @@ function CRM({ clientes, setClientes, deleteCliente, onVirtualFusion, ventas, se
     { label: "Total pacientes", val: clientes.length, color: C.verde, filtro: "todos" },
     { label: "Perros \uD83D\uDC15", val: clientes.filter((c) => c.especie === "Perro").length, color: C.azul, filtro: "Perro" },
     { label: "Gatos \uD83D\uDC08", val: clientes.filter((c) => c.especie === "Gato").length, color: C.gold, filtro: "Gato" },
-    { label: "Otros", val: clientes.filter((c) => c.especie && !["Perro", "Gato"].includes(c.especie)).length, color: C.grisd, filtro: "Otros" }
+    { label: "Otros", val: clientes.filter((c) => c.especie && !["Perro", "Gato"].includes(c.especie)).length, color: C.grisd, filtro: "Otros" },
+    // Victor, 27 dic 2026: "tenemos que saber la raza de cada mascota".
+    { label: "Sin raza o tama\xF1o", val: clientes.filter(mascotaSinRaza).length, color: "#c2410c", filtro: "sinraza" }
   ].map((kpi) => /* @__PURE__ */ React.createElement("div", { key: kpi.label, onClick: () => setFiltroEspecie(filtroEspecie === kpi.filtro ? "todos" : kpi.filtro), style: { cursor: "pointer", outline: filtroEspecie === kpi.filtro ? `2px solid ${kpi.color}` : "none", borderRadius: 12, transition: "transform .1s", transform: filtroEspecie === kpi.filtro ? "scale(1.03)" : "scale(1)" }, title: filtroEspecie === kpi.filtro ? "Click para quitar filtro" : "Click para filtrar" }, /* @__PURE__ */ React.createElement(KPI, { label: kpi.label, val: kpi.val, color: kpi.color })))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap", alignItems: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 200 } }, /* @__PURE__ */ React.createElement(
     Input,
     {
@@ -20799,7 +20835,7 @@ function parseItemsFactura(x) {
   return [];
 }
 
-function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventario = [], setInventario, acento, tarifasGrmProp, tarifasVetProp, citas = [], setCitas, conProximaCita = false }) {
+function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], setClientes, inventario = [], setInventario, acento, tarifasGrmProp, tarifasVetProp, citas = [], setCitas, conProximaCita = false }) {
   // Proxima cita en el WhatsApp (portal de la veterinaria, 22 dic 2026, Victor):
   // lo mismo que hace la factura del admin. Si la mascota ya tiene una cita
   // futura en la Agenda, se usa esa; si no, la fecha sale de CADENCIA_SERVICIO
@@ -20944,6 +20980,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
     if (!cliente.trim()) return avisar("Escribe el nombre del cliente o mascota");
     if (!(await exigirCajaAbierta())) return;
     if (carrito.length === 0) return avisar("Agrega al menos un servicio al carrito");
+    pedirRazaSiFalta(cliente, clientes, setClientes);
     let abonosNueva = [], abonadoNueva = 0, recordatorioNueva = "";
     if (pago === "abono") {
       const ab = parseFloat(montoAbono) || 0;
@@ -21719,7 +21756,7 @@ function PortalGroomer({ session, onLogout, ventas, setVentas, pagosNom, cliente
 
       // MIS COMISIONES
       tabGrm === "facturar_grm" && React.createElement(FacturarEmpleado, {
-        usuario,
+        usuario, setClientes,
         tarifasGrmProp: tarifasGrmVivo, tarifasVetProp: tarifasVetVivo,
         ventas,
         setVentas: setVentas || window.__setVentasGlobal || (() => {}),
@@ -22265,7 +22302,7 @@ function PortalVeterinaria({ session, onLogout, ventas, setVentas, clientes, set
       tabVet === "reportes_lab"  && React.createElement(ReportesLab, { usuario, clientes, fichas, setFichas }),
       tabVet === "vacunas"       && React.createElement(VacunasVet, { usuario, ventas, clientes, historias }),
       tabVet === "mis_servicios"  && React.createElement(MisServiciosVet,  { usuario, ventas }),
-      tabVet === "facturar_vet"   && React.createElement(FacturarEmpleado, { usuario, ventas, setVentas, clientes, inventario: (inventario.length ? inventario : (window.__inventarioGlobal || [])), setInventario, acento: "#db2777", tarifasGrmProp: tarifasGrmVivo, tarifasVetProp: tarifasVetVivo, citas, setCitas, conProximaCita: true }),
+      tabVet === "facturar_vet"   && React.createElement(FacturarEmpleado, { usuario, ventas, setVentas, clientes, inventario: (inventario.length ? inventario : (window.__inventarioGlobal || [])), setInventario, acento: "#db2777", tarifasGrmProp: tarifasGrmVivo, tarifasVetProp: tarifasVetVivo, citas, setCitas, conProximaCita: true, setClientes }),
       tabVet === "cobros_vet"     && React.createElement(Cobros, { ventas, setVentas, clientes, soloPropio: usuario.nombre.split(" ")[0] }),
       // Ventas, Facturas e Inventario: las mismas pantallas que usa el admin, con el estado del portal.
       // Borrar una venta sigue siendo solo del admin desde su pantalla.

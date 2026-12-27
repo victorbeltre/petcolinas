@@ -480,7 +480,7 @@ Cadencia corregida ese dia (afecta tambien al admin): "vacunas" contenia "unas" 
 "Baño y corte" a 28 dias (ahora la regla de grooming va con limites de palabra); el
 "Refuerzo anual (consulta + ...)" ya no cae en control a 30 dias; "Mi primera vacuna" = 21 dias.
 
-## NINGUNA MASCOTA SE VA SIN SU PROXIMA CITA (27 dic 2026, Victor) — EN PRUEBA hasta su si
+## NINGUNA MASCOTA SE VA SIN SU PROXIMA CITA (27 dic 2026, Victor) — PUBLICADO (cb555a4)
 Tabla `CADENCIA_SERVICIO` rehecha con la fuente de cada plazo (WSAVA 2024, AAHA 2022, AAFP 2020,
 ESCCAP, ISCAID 2020, ACVIM 2002, fichas tecnicas; "practica clinica" donde no hay guia). Con la
 fecha de nacimiento de la ficha (`edadSemanasMascota`), quintuple/sextuple/triple/leucemia y
@@ -496,6 +496,10 @@ shih tzu, yorkie, maltes, mezclas -poo, cocker, schnauzer...) 21 dias; doble cap
 pomerania, chow...) 35; pelo corto (chihuahua, pug, bulldog, pitbull...) 42; sin raza o mestizo, por
 tamaño (pequeño 28, mediano 35, grande 42); sin nada, 28. El WhatsApp le explica al dueño que la
 fecha sale de la raza/tamaño (`motivo`). Costumbre de peluqueria, no guia veterinaria.
+RAZA DE CADA MASCOTA (Victor, mismo dia, EN PRUEBA): al facturar en Ventas y en Facturar de los
+portales, si la ficha existe y le falta la raza (o el tamaño, en perros) se pregunta
+(`pedirRazaSiFalta`; se insiste una vez; nunca traba la caja). En Clientes, tarjeta "Sin raza o
+tamaño" que filtra esas fichas (`mascotaSinRaza`). Al 27 dic: 354 sin raza, 427 con algo faltante.
 
 ## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
 Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las
