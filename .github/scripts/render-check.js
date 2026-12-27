@@ -834,6 +834,68 @@ render("Planes", sandbox.Planes, {
   setPaquetes: () => {}, clientes: [{ id: 1, nombreMascota: "Doky Diaz" }],
   ventas: [], setVentas: () => {}
 }, null, "Planes prepagados");
+// Plan preventivo anual (27 dic 2026, idea del reel de Victor).
+const planPrevPrueba = { id: 2, mascota: "Luna Oviedo", nombre: "Plan preventivo anual (perro)", banostotal: 9,
+  banosusados: 1, precio: 8500, fecha: "2026-12-27", vence: "2027-12-27", estado: "activo",
+  incluye: [{ clave: "vacunas", nombre: "Refuerzo anual de vacunas", cant: 1, usados: 1, fechas: ["2026-12-27"] },
+            { clave: "control", nombre: "Consulta de control", cant: 2, usados: 0, fechas: [] },
+            { clave: "desparasitacion", nombre: "Desparasitaci\u00F3n interna", cant: 4, usados: 0, fechas: [] },
+            { clave: "hemograma", nombre: "Hemograma", cant: 1, usados: 0, fechas: [] },
+            { clave: "coprologico", nombre: "Coprol\u00F3gico", cant: 1, usados: 0, fechas: [] }] };
+render("PlanPreventivoSeccion", sandbox.PlanPreventivoSeccion, {
+  paquetes: [planPrevPrueba], setPaquetes: () => {}, clientes: [{ id: 1, nombreMascota: "Luna Oviedo" }],
+  setVentas: () => {}, tarifasVet: []
+}, null, "Plan preventivo anual");
+(() => {
+  const fallo = (m) => errores.push("plan preventivo: " + m);
+  const cat = enVM("PLANES_PREVENTIVOS");
+  const perro = cat.find((p) => p.id === "prev_perro");
+  const tar = [{ nombre: "Consulta", precio: 1500 }, { nombre: "Refuerzo anual (qu\u00EDntuple+giardia+bordetella+rabia)", precio: 4400 },
+    { nombre: "Aplicaci\u00F3n albendazol", precio: 300 }, { nombre: "Hemograma", precio: 800 }, { nombre: "Coprol\u00F3gico", precio: 600 }];
+  const v = enVM("valorPlanPreventivo")(perro, tar);
+  if (v.total !== 10000) fallo("perro por separado = 10,000 con las tarifas de hoy: " + v.total);
+  if (v.lineas.some((l) => l.deRespaldo)) fallo("con todas las tarifas no se usa respaldo");
+  const caro = enVM("valorPlanPreventivo")(perro, tar.map((t) => t.nombre === "Consulta" ? { ...t, precio: 1700 } : t));
+  if (caro.total !== 10400) fallo("el precio sale de la tarifa VIVA (consulta 1,700 x 2): " + caro.total);
+  if (enVM("valorPlanPreventivo")(perro, []).lineas.filter((l) => l.deRespaldo).length !== 5) fallo("sin tarifas marca respaldo");
+  const pp = enVM("precioPlanPreventivo");
+  if (pp(10000, 15) !== 8500 || pp(10700, 15) !== 9100 || pp(10000, 0) !== 10000) fallo("precio con descuento redondeado a 50");
+  const usar = enVM("usarServicioPlan");
+  let r = usar(planPrevPrueba, "control", "2027-01-10");
+  if (!r || r.incluye[1].usados !== 1 || r.banosusados !== 2 || r.incluye[1].fechas[0] !== "2027-01-10") fallo("usar un control: " + JSON.stringify(r && r.incluye[1]));
+  if (usar(planPrevPrueba, "vacunas") !== null) fallo("no se usa lo que ya se agoto");
+  r = enVM("deshacerServicioPlan")(r, "control");
+  if (!r || r.incluye[1].usados !== 0 || r.banosusados !== 1) fallo("deshacer devuelve el uso");
+  if (enVM("paqueteDe")("Luna Oviedo", [planPrevPrueba]) !== null) fallo("el plan preventivo NO cuenta como plan de banos");
+  if (!enVM("planPreventivoDe")("luna oviedo", [planPrevPrueba])) fallo("se encuentra por mascota sin importar mayusculas");
+  const quedan = enVM("restantesPlanPreventivo")(planPrevPrueba).map((x) => x.clave + ":" + x.quedan).join(",");
+  if (quedan !== "control:2,desparasitacion:4,hemograma:1,coprologico:1") fallo("restantes: " + quedan);
+  const fila = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8500, "2026-12-27");
+  if (fila.banostotal !== 9 || fila.vence !== "2027-12-27" || fila.incluye.length !== 5) fallo("fila nueva: " + JSON.stringify(fila));
+  if (enVM("incluyeDe")({ incluye: JSON.stringify(fila.incluye) }).length !== 5) fallo("incluye que llega como texto");
+  // "¿Como siguio?" a los 2 dias de la consulta, una sola vez.
+  const s = enVM("seguimientoComoSiguio")("Luna", "2026-12-27", { nombrePropietario: "Caroline Barett", telefono: "8095551234" });
+  if (s.proximaFecha !== "2026-12-29" || s.frecuencia !== 0 || s.telefono !== "8095551234") fallo("como siguio: " + JSON.stringify(s));
+  const m = enVM("mensajeComoSiguio")(s);
+  if (!/^Hola Caroline!/.test(m) || !/Luna/.test(m) || !/27\/12/.test(m)) fallo("mensaje como siguio: " + m);
+  if (/Aylein/.test(m)) fallo("el mensaje no nombra a una doctora que ya no trabaja aqui");
+  // Comision de la doctora por un servicio del plan (Victor 27 dic): su tarifa normal
+  // sobre el precio con el descuento del plan (15% -> 85% de la comision).
+  const filaD = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8500, "2026-12-27", 15);
+  if (filaD.incluye[1].desc !== 15 || filaD.incluye[1].tarifa !== "Consulta") fallo("la fila guarda tarifa y descuento");
+  const vU = enVM("ventaUsoPlan")(filaD, "control", "2027-01-10", 777);
+  if (vU.total !== 0 || vU.area !== "veterinaria" || vU.items[0].planPreventivo.desc !== 15 || !/^Consulta/.test(vU.items[0].nombre)) fallo("venta de uso: " + JSON.stringify(vU));
+  const usadoD = enVM("usarServicioPlan")(filaD, "control", "2027-01-10", 777);
+  if (usadoD.incluye[1].ventas[0] !== "777") fallo("el uso guarda el id de su venta");
+  const tarN = [{ servicio: "Consulta", comision: 300, empleado_id: "naylan" }];
+  const com = enVM("comisionesNominaPorTarifa")([vU], tarN, "2027-01-01", "2027-01-31", {});
+  if (!com.porEmpleado.naylan || com.porEmpleado.naylan.total !== 255) fallo("consulta del plan: 300 x 85% = 255: " + JSON.stringify(com.porEmpleado));
+  const anul = { ...vU, items: [{ ...vU.items[0], planPreventivo: { ...vU.items[0].planPreventivo, anulado: true } }] };
+  const com2 = enVM("comisionesNominaPorTarifa")([anul], tarN, "2027-01-01", "2027-01-31", {});
+  if (com2.porEmpleado.naylan && com2.porEmpleado.naylan.total !== 0) fallo("un uso deshecho no paga comision");
+  const normal = { ...vU, items: [{ nombre: "Consulta", qty: 1 }] };
+  if (enVM("comisionesNominaPorTarifa")([normal], tarN, "2027-01-01", "2027-01-31", {}).porEmpleado.naylan.total !== 300) fallo("una consulta normal sigue pagando 300");
+})();
 render("ModalChequeo", sandbox.ModalChequeo, {
   mascota: "Doky Diaz", fecha: "2026-08-17",
   clientes: [{ id: 1, nombreMascota: "Doky Diaz" }],
