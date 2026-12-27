@@ -862,14 +862,23 @@ if (enVM("PLAN_PREVENTIVO_A_LA_VENTA") === false) {
   const fallo = (m) => errores.push("plan preventivo: " + m);
   const cat = enVM("PLANES_PREVENTIVOS");
   const perro = cat.find((p) => p.id === "prev_perro");
-  const tar = [{ nombre: "Consulta", precio: 1500 }, { nombre: "Refuerzo anual (qu\u00EDntuple+giardia+bordetella+rabia)", precio: 4400 },
-    { nombre: "Aplicaci\u00F3n albendazol", precio: 300 }, { nombre: "Hemograma", precio: 800 }, { nombre: "Coprol\u00F3gico", precio: 600 }];
+  // Victor 27 dic: el refuerzo que se cobra es el de 6,000 (trae consulta y muestra); plan completo.
+  const tar = [{ nombre: "Consulta", precio: 1500 }, { nombre: "Refuerzo anual canino", precio: 6000 },
+    { nombre: "Refuerzo anual (qu\u00EDntuple+giardia+bordetella+rabia)", precio: 4400 },
+    { nombre: "Refuerzo anual felino", precio: 5700 },
+    { nombre: "Aplicaci\u00F3n albendazol", precio: 300 }, { nombre: "Hemograma", precio: 800 }];
   const v = enVM("valorPlanPreventivo")(perro, tar);
-  if (v.total !== 10000) fallo("perro por separado = 10,000 con las tarifas de hoy: " + v.total);
+  if (v.total !== 9500) fallo("perro completo por separado = 9,500 (refuerzo 6,000 + control + 4 desparasitaciones + hemograma): " + v.total);
+  const gato = cat.find((p) => p.id === "prev_gato");
+  const vg = enVM("valorPlanPreventivo")(gato, tar);
+  if (vg.total !== 9200) fallo("gato completo por separado = 9,200: " + vg.total);
+  if (enVM("PLAN_PREVENTIVO_DESCUENTO") !== 10) fallo("descuento sugerido 10%");
+  if (enVM("precioPlanPreventivo")(v.total, 10) !== 8550 || enVM("precioPlanPreventivo")(vg.total, 10) !== 8300) fallo("perro 8,550 y gato 8,300");
   if (v.lineas.some((l) => l.deRespaldo)) fallo("con todas las tarifas no se usa respaldo");
   const caro = enVM("valorPlanPreventivo")(perro, tar.map((t) => t.nombre === "Consulta" ? { ...t, precio: 1700 } : t));
-  if (caro.total !== 10400) fallo("el precio sale de la tarifa VIVA (consulta 1,700 x 2): " + caro.total);
-  if (enVM("valorPlanPreventivo")(perro, []).lineas.filter((l) => l.deRespaldo).length !== 5) fallo("sin tarifas marca respaldo");
+  if (caro.total !== 9700) fallo("el precio sale de la tarifa VIVA (consulta 1,700): " + caro.total);
+  if (enVM("valorPlanPreventivo")(perro, []).lineas.filter((l) => l.deRespaldo).length !== 4) fallo("sin tarifas marca respaldo");
+  if (enVM("valorPlanPreventivo")(perro, []).total !== 9500) fallo("el respaldo tambien da 9,500");
   const pp = enVM("precioPlanPreventivo");
   if (pp(10000, 15) !== 8500 || pp(10700, 15) !== 9100 || pp(10000, 0) !== 10000) fallo("precio con descuento redondeado a 50");
   const usar = enVM("usarServicioPlan");
@@ -882,31 +891,41 @@ if (enVM("PLAN_PREVENTIVO_A_LA_VENTA") === false) {
   if (!enVM("planPreventivoDe")("luna oviedo", [planPrevPrueba])) fallo("se encuentra por mascota sin importar mayusculas");
   const quedan = enVM("restantesPlanPreventivo")(planPrevPrueba).map((x) => x.clave + ":" + x.quedan).join(",");
   if (quedan !== "control:2,desparasitacion:4,hemograma:1,coprologico:1") fallo("restantes: " + quedan);
-  const fila = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8500, "2026-12-27");
-  if (fila.banostotal !== 9 || fila.vence !== "2027-12-27" || fila.incluye.length !== 5) fallo("fila nueva: " + JSON.stringify(fila));
-  if (enVM("incluyeDe")({ incluye: JSON.stringify(fila.incluye) }).length !== 5) fallo("incluye que llega como texto");
+  const fila = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8550, "2026-12-27", 10, tar);
+  if (fila.banostotal !== 7 || fila.vence !== "2027-12-27" || fila.incluye.length !== 4) fallo("fila nueva: " + JSON.stringify(fila));
+  if (enVM("incluyeDe")({ incluye: JSON.stringify(fila.incluye) }).length !== 4) fallo("incluye que llega como texto");
   // "¿Como siguio?" a los 2 dias de la consulta, una sola vez.
   const s = enVM("seguimientoComoSiguio")("Luna", "2026-12-27", { nombrePropietario: "Caroline Barett", telefono: "8095551234" });
   if (s.proximaFecha !== "2026-12-29" || s.frecuencia !== 0 || s.telefono !== "8095551234") fallo("como siguio: " + JSON.stringify(s));
   const m = enVM("mensajeComoSiguio")(s);
   if (!/^Hola Caroline!/.test(m) || !/Luna/.test(m) || !/27\/12/.test(m)) fallo("mensaje como siguio: " + m);
   if (/Aylein/.test(m)) fallo("el mensaje no nombra a una doctora que ya no trabaja aqui");
-  // Comision de la doctora por un servicio del plan (Victor 27 dic): su tarifa normal
-  // sobre el precio con el descuento del plan (15% -> 85% de la comision).
-  const filaD = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8500, "2026-12-27", 15);
-  if (filaD.incluye[1].desc !== 15 || filaD.incluye[1].tarifa !== "Consulta") fallo("la fila guarda tarifa y descuento");
+  // Comision de la doctora por un servicio del plan (Victor 27 dic): el 10% del precio del plan,
+  // repartido por lo que vale cada servicio. Perro a 8,550: consulta 1,500 x 0.9 = 1,350 -> 135.
+  const filaD = enVM("filaPlanPreventivo")(perro, "Rocky", "9", 8550, "2026-12-27", 10, tar);
+  if (filaD.incluye[1].desc !== 10 || filaD.incluye[1].tarifa !== "Consulta" || filaD.incluye[1].parte !== 1350) fallo("la fila guarda tarifa, descuento y parte: " + JSON.stringify(filaD.incluye[1]));
   const vU = enVM("ventaUsoPlan")(filaD, "control", "2027-01-10", 777);
-  if (vU.total !== 0 || vU.area !== "veterinaria" || vU.items[0].planPreventivo.desc !== 15 || !/^Consulta/.test(vU.items[0].nombre)) fallo("venta de uso: " + JSON.stringify(vU));
+  if (vU.total !== 0 || vU.area !== "veterinaria" || vU.items[0].planPreventivo.comision !== 135 || !/^Consulta/.test(vU.items[0].nombre)) fallo("venta de uso: " + JSON.stringify(vU));
   const usadoD = enVM("usarServicioPlan")(filaD, "control", "2027-01-10", 777);
   if (usadoD.incluye[1].ventas[0] !== "777") fallo("el uso guarda el id de su venta");
-  const tarN = [{ servicio: "Consulta", comision: 300, empleado_id: "naylan" }];
+  const tarN = [{ servicio: "Consulta", comision: 282, empleado_id: "naylan" }, { servicio: "Refuerzo anual", comision: 1090, empleado_id: "naylan" },
+    { servicio: "Aplicaci\u00F3n Albendazol", comision: 90, empleado_id: "naylan" }, { servicio: "Hemograma", comision: 120, empleado_id: "naylan" }];
   const com = enVM("comisionesNominaPorTarifa")([vU], tarN, "2027-01-01", "2027-01-31", {});
-  if (!com.porEmpleado.naylan || com.porEmpleado.naylan.total !== 255) fallo("consulta del plan: 300 x 85% = 255: " + JSON.stringify(com.porEmpleado));
+  if (!com.porEmpleado.naylan || com.porEmpleado.naylan.total !== 135) fallo("consulta del plan: 10% de 1,350 = 135: " + JSON.stringify(com.porEmpleado));
+  // Todo el plan usado = 10% de 8,550 = 855.
+  const usos = [];
+  let fp = filaD; let idv = 1000;
+  for (const it of filaD.incluye) for (let k = 0; k < it.cant; k++) usos.push(enVM("ventaUsoPlan")(fp, it.clave, "2027-01-10", idv++));
+  const tot = enVM("comisionesNominaPorTarifa")(usos, tarN, "2027-01-01", "2027-01-31", {}).porEmpleado.naylan.total;
+  if (Math.abs(tot - 855) > 0.05) fallo("todo el plan del perro paga 855 de comision: " + tot);
+  // Plan viejo sin `parte`: sigue la regla anterior (tarifa x (1 - descuento)).
+  const vieja = { ...vU, items: [{ ...vU.items[0], planPreventivo: { paqueteId: "x", clave: "control", desc: 15 } }] };
+  if (enVM("comisionesNominaPorTarifa")([vieja], tarN, "2027-01-01", "2027-01-31", {}).porEmpleado.naylan.total !== 239.7) fallo("uso viejo: 282 x 85%");
   const anul = { ...vU, items: [{ ...vU.items[0], planPreventivo: { ...vU.items[0].planPreventivo, anulado: true } }] };
   const com2 = enVM("comisionesNominaPorTarifa")([anul], tarN, "2027-01-01", "2027-01-31", {});
   if (com2.porEmpleado.naylan && com2.porEmpleado.naylan.total !== 0) fallo("un uso deshecho no paga comision");
   const normal = { ...vU, items: [{ nombre: "Consulta", qty: 1 }] };
-  if (enVM("comisionesNominaPorTarifa")([normal], tarN, "2027-01-01", "2027-01-31", {}).porEmpleado.naylan.total !== 300) fallo("una consulta normal sigue pagando 300");
+  if (enVM("comisionesNominaPorTarifa")([normal], tarN, "2027-01-01", "2027-01-31", {}).porEmpleado.naylan.total !== 282) fallo("una consulta normal sigue pagando su tarifa (282)");
 })();
 render("ModalChequeo", sandbox.ModalChequeo, {
   mascota: "Doky Diaz", fecha: "2026-08-17",

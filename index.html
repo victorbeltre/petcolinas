@@ -15208,10 +15208,11 @@ function comisionesNominaPorTarifa(ventas, tarifas, desde, hasta, opts = {}) {
       if (/cortes[ií]a/i.test(nombre + " " + (it.nota || ""))) { cortesias += cant; continue; }
       const t = tarifaDeServicioNomina(nombre, tarifas);
       if (t) {
-        // Servicio de un plan preventivo: su comision normal x (1 - descuento del plan).
+        // Servicio de un plan preventivo: el 10% de lo que vale en el plan (pp.comision); planes viejos: tarifa x (1 - descuento).
         const factorPlan = factorComisionPlan(it);
         if (it.planPreventivo && factorPlan === 0) continue;
-        const monto = r2(Number(t.comision) * cant * factorPlan);
+        const pp = it.planPreventivo;
+        const monto = pp && pp.comision != null ? r2(Number(pp.comision) * cant) : r2(Number(t.comision) * cant * factorPlan);
         // Cuando otro colaborador cubre el servicio (26 nov 2026: Alexander falto y
         // Naylan hizo el baño), la linea lleva `realizadoPor` y la comision es de
         // quien lo hizo, con el monto de la tarifa del servicio.
@@ -22563,23 +22564,27 @@ function paqueteDe(mascota, paquetes) {
 const PLANES_PREVENTIVOS = [
   { id: "prev_perro", nombre: "Plan preventivo anual (perro)", especie: "perro", meses: 12,
     incluye: [
-      { clave: "vacunas", nombre: "Refuerzo anual de vacunas (qu\xEDntuple, giardia, bordetella y rabia)",
-        tarifa: "Refuerzo anual (qu\xEDntuple+giardia+bordetella+rabia)", respaldo: 4400, cant: 1 },
-      { clave: "control", nombre: "Consulta de control", tarifa: "Consulta", respaldo: 1500, cant: 2 },
+      { clave: "vacunas", nombre: "Refuerzo anual (consulta, muestra, qu\xEDntuple, bordetella y rabia)",
+        tarifa: "Refuerzo anual canino", respaldo: 6000, cant: 1 },
+      { clave: "control", nombre: "Consulta de control a los 6 meses", tarifa: "Consulta", respaldo: 1500, cant: 1 },
       { clave: "desparasitacion", nombre: "Desparasitaci\xF3n interna", tarifa: "Aplicaci\xF3n albendazol", respaldo: 300, cant: 4 },
-      { clave: "hemograma", nombre: "Hemograma", tarifa: "Hemograma", respaldo: 800, cant: 1 },
-      { clave: "coprologico", nombre: "Coprol\xF3gico", tarifa: "Coprol\xF3gico", respaldo: 600, cant: 1 }
+      { clave: "hemograma", nombre: "Hemograma", tarifa: "Hemograma", respaldo: 800, cant: 1 }
     ] },
   { id: "prev_gato", nombre: "Plan preventivo anual (gato)", especie: "gato", meses: 12,
     incluye: [
-      { clave: "vacunas", nombre: "Refuerzo anual de vacunas felino", tarifa: "Refuerzo anual felino", respaldo: 5700, cant: 1 },
-      { clave: "control", nombre: "Consulta de control", tarifa: "Consulta", respaldo: 1500, cant: 2 },
+      { clave: "vacunas", nombre: "Refuerzo anual felino", tarifa: "Refuerzo anual felino", respaldo: 5700, cant: 1 },
+      { clave: "control", nombre: "Consulta de control a los 6 meses", tarifa: "Consulta", respaldo: 1500, cant: 1 },
       { clave: "desparasitacion", nombre: "Desparasitaci\xF3n interna", tarifa: "Aplicaci\xF3n albendazol", respaldo: 300, cant: 4 },
       { clave: "hemograma", nombre: "Hemograma", tarifa: "Hemograma", respaldo: 800, cant: 1 }
     ] }
 ];
+// Victor (27 dic 2026): plan COMPLETO sobre el refuerzo anual que SI se cobra (RD$ 6,000, ya trae
+// consulta y muestra; el de 4,400 nunca se vendio). Perro 9,500 suelto -> 8,550; gato 9,200 -> 8,300.
 // Descuento sugerido por pagar el ano completo. Lo decide Victor; se cambia al vender.
-const PLAN_PREVENTIVO_DESCUENTO = 15;
+const PLAN_PREVENTIVO_DESCUENTO = 10;
+// Comision de la doctora: el 10% del precio del plan, repartido entre los servicios segun lo que
+// vale cada uno (Victor, 27 dic: su tarifa normal por servicio era demasiado para un plan).
+const PLAN_PREVENTIVO_COMISION_PCT = 10;
 // Victor (27 dic 2026, 12:49 PM, voz): "Quita el plan del software hasta asegurarnos de que
 // estamos vendiendo con los precios correctos". Con false NO se puede vender: la seccion no sale
 // en Planes. Los planes ya vendidos (si los hubiera) se siguen viendo y usando. No se borra nada.
@@ -22638,8 +22643,9 @@ function usarServicioPlan(p, clave, fecha, ventaId) {
 }
 // Cada servicio usado del plan queda como una venta de RD$ 0 de veterinaria (la plata
 // ya entro al vender el plan) para que la VISITA quede en el historial y la doctora
-// cobre su comision. Victor (27 dic 2026, voz): la comision es la normal de su tarifa,
-// pero sobre el precio con el descuento del plan (15% menos si el plan se vendio al 15%).
+// cobre su comision. Victor (27 dic 2026): la comision es el 10% de lo que vale ese servicio
+// dentro del plan (`parte`); sumando todos los usos da el 10% del precio del plan.
+// Un plan viejo sin `parte` sigue con la regla anterior: tarifa normal x (1 - descuento).
 function ventaUsoPlan(p, clave, fecha, id) {
   const it = (incluyeDe(p) || []).find((x) => x.clave === clave);
   if (!it) return null;
@@ -22649,7 +22655,8 @@ function ventaUsoPlan(p, clave, fecha, id) {
     servicio: nombre, descripcion: nombre, total: 0, comision: 0, formaPago: "Plan preventivo", formapago: "Plan preventivo",
     recibidoPor: "", notas: "Servicio del " + (p.nombre || "plan preventivo") + " (ya pagado al vender el plan)",
     items: [{ nombre, precio: 0, subtotal: 0, area: "veterinaria", qty: 1,
-              planPreventivo: { paqueteId: String(p.id), clave, desc: Number(it.desc) || 0 } }]
+              planPreventivo: { paqueteId: String(p.id), clave, desc: Number(it.desc) || 0,
+                ...(it.parte != null ? { comision: Math.round(Number(it.parte) * PLAN_PREVENTIVO_COMISION_PCT) / 100 } : {}) } }]
   };
 }
 // Factor de la comision de un servicio usado del plan: 1 - descuento. Un uso deshecho = 0.
@@ -22670,9 +22677,13 @@ function deshacerServicioPlan(p, clave) {
   return { ...p, incluye: nuevo, banosusados: nuevo.reduce((n, x) => n + (Number(x.usados) || 0), 0) };
 }
 // La fila nueva de pc_paquetes al vender un plan preventivo.
-function filaPlanPreventivo(plan, mascota, clienteid, precio, fecha, descPct) {
+function filaPlanPreventivo(plan, mascota, clienteid, precio, fecha, descPct, tarifasVet) {
   const d = Math.min(90, Math.max(0, Number(descPct) || 0));
-  const inc = plan.incluye.map((it) => ({ clave: it.clave, nombre: it.nombre, tarifa: it.tarifa, cant: it.cant, usados: 0, fechas: [], desc: d, ventas: [] }));
+  // Lo que vale UNA vez cada servicio dentro del plan: su precio suelto x (precio del plan / valor suelto).
+  const val = valorPlanPreventivo(plan, tarifasVet);
+  const k = val.total > 0 ? (Number(precio) || 0) / val.total : 0;
+  const inc = plan.incluye.map((it, i) => ({ clave: it.clave, nombre: it.nombre, tarifa: it.tarifa, cant: it.cant, usados: 0, fechas: [], desc: d, ventas: [],
+    parte: Math.round(val.lineas[i].precio * k * 100) / 100 }));
   return {
     id: Date.now(), mascota, clienteid: String(clienteid || ""), nombre: plan.nombre,
     banostotal: inc.reduce((n, x) => n + x.cant, 0), banosusados: 0,
@@ -22719,7 +22730,7 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
     if (monto <= 0) { avisar("Pon el precio del plan."); return; }
     if (planPreventivoDe(mascota, paquetes)) { avisar(mascota + " ya tiene un plan preventivo activo."); return; }
     const cli = (clientes || []).find((c) => String(c.nombreMascota || "").toLowerCase().trim() === mascota.toLowerCase());
-    const fila = filaPlanPreventivo(plan, mascota, cli && cli.id, monto, hoy(), desc);
+    const fila = filaPlanPreventivo(plan, mascota, cli && cli.id, monto, hoy(), desc, tarifasVet);
     setPaquetes((prev) => [...(prev || []), fila]);
     // Se cobra completo hoy: entra en la caja como cualquier venta de veterinaria.
     if (typeof setVentas === "function") {
@@ -22738,7 +22749,7 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
     const nuevo = usarServicioPlan(p, clave, hoy(), venta && venta.id);
     if (!nuevo || !venta) { avisar("A ese servicio ya no le quedan usos en el plan."); return; }
     setPaquetes((prev) => (prev || []).map((x) => String(x.id) === String(p.id) ? nuevo : x));
-    // Visita en el historial + comision de la doctora (sobre el precio con descuento).
+    // Visita en el historial + comision de la doctora (10% de lo que vale el servicio en el plan).
     if (typeof setVentas === "function") setVentas((prev) => [...(prev || []), venta]);
   }
   function deshacer(p, clave) {
