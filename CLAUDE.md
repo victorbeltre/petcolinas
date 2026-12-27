@@ -457,6 +457,10 @@ En 2026, 75 de 96 mascotas de veterinaria vinieron UNA sola vez. Dos piezas para
   300 con plan al 15% = 255). "Deshacer" NO borra la venta: la marca `planPreventivo.anulado` (comision 0).
   En Ventas sale un aviso verde si la mascota tiene plan, para no cobrar lo ya pagado.
   Migracion M46 APLICADA el 27 dic 2026.
+  FUERA DE VENTA (Victor, 27 dic 12:49 PM, voz: "Quita el plan del software hasta asegurarnos de que
+  estamos vendiendo con los precios correctos"): `PLAN_PREVENTIVO_A_LA_VENTA = false`. Sin planes
+  vendidos la seccion no sale; los vendidos se siguen usando. Ninguno se habia vendido. Volver a
+  true solo con su si a precios revisados (costos de vacunas, comision, margen).
 - Seguimientos: tras facturar una CONSULTA, ademas del control a 30 dias, se crea "¿Como siguio?" a
   los 2 dias (`seguimientoComoSiguio`, `mensajeComoSiguio`), con el telefono del CRM. Frecuencia 0 =
   una sola vez: "Hecho" lo cierra (no lo reprograma). control_post_consulta ya tiene tipo y mensaje

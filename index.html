@@ -22580,6 +22580,10 @@ const PLANES_PREVENTIVOS = [
 ];
 // Descuento sugerido por pagar el ano completo. Lo decide Victor; se cambia al vender.
 const PLAN_PREVENTIVO_DESCUENTO = 15;
+// Victor (27 dic 2026, 12:49 PM, voz): "Quita el plan del software hasta asegurarnos de que
+// estamos vendiendo con los precios correctos". Con false NO se puede vender: la seccion no sale
+// en Planes. Los planes ya vendidos (si los hubiera) se siguen viendo y usando. No se borra nada.
+const PLAN_PREVENTIVO_A_LA_VENTA = false;
 
 const normTarifa = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
 function precioDeTarifa(nombre, tarifasVet) {
@@ -22695,6 +22699,7 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
   const cobrado = activos.reduce((n, p) => n + (Number(p.precio) || 0), 0);
   const serviciosDebidos = activos.reduce((n, p) => n + restantesPlanPreventivo(p).reduce((m, it) => m + it.quedan, 0), 0);
   const porVencer = activos.filter((p) => p.vence && p.vence <= sumarDias(hoy(), 45));
+  const aLaVenta = PLAN_PREVENTIVO_A_LA_VENTA;
 
   const sugerencias = (clientes || [])
     .filter((c) => c.nombreMascota && (!busq.trim() ||
@@ -22759,6 +22764,8 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
     sub ? E("div", { style: { fontSize: 11, color: "#5a6472", marginTop: 2 } }, sub) : null);
   const inp = { border: "1.5px solid #e0e4e8", borderRadius: 8, padding: "9px 11px", fontSize: 13, outline: "none" };
 
+  // Fuera de venta y sin planes vendidos: no se muestra nada.
+  if (!aLaVenta && planes.length === 0) return null;
   return E("div", { style: { marginBottom: 34 } },
     E("div", { style: { fontWeight: 800, fontSize: 19, marginBottom: 4 } }, "\u{1FA7A} Plan preventivo anual"),
     E("div", { style: { fontSize: 13, color: "#5a6472", marginBottom: 16 } },
@@ -22770,7 +22777,9 @@ function PlanPreventivoSeccion({ paquetes, setPaquetes, clientes, setVentas, tar
       kpi("\u{1F489}", serviciosDebidos, "Servicios que debes", "vacunas, controles y m\xE1s", "#d45f1e", "#fff0e8"),
       kpi("\u23F3", porVencer.length, "Vencen en 45 d\xEDas", "ofrecer renovarlo", "#c0392b", "#fdeaea")),
 
-    E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 12, marginBottom: 18 } },
+    !aLaVenta ? E("div", { style: { background: "#fff8e1", border: "1px solid #c9a227", borderRadius: 10, padding: "10px 14px", marginBottom: 16, fontSize: 12.5, color: "#7a5c00" } },
+      "El plan est\xE1 en revisi\xF3n de precios y no se vende por ahora. Los ya vendidos se siguen usando aqu\xED.") : null,
+    !aLaVenta ? null : E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 12, marginBottom: 18 } },
       PLANES_PREVENTIVOS.map((plan) => {
         const v = valorPlanPreventivo(plan, tarifasVet);
         const sugerido = precioPlanPreventivo(v.total, PLAN_PREVENTIVO_DESCUENTO);

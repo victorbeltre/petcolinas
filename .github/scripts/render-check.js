@@ -852,6 +852,12 @@ render("PlanPreventivoSeccion", sandbox.PlanPreventivoSeccion, {
   paquetes: [planPrevPrueba], setPaquetes: () => {}, clientes: [{ id: 1, nombreMascota: "Luna Oviedo" }],
   setVentas: () => {}, tarifasVet: []
 }, null, "Plan preventivo anual");
+// Fuera de venta (Victor 27 dic): sin planes vendidos la seccion no sale; con uno vendido se ve sin vender.
+if (enVM("PLAN_PREVENTIVO_A_LA_VENTA") === false) {
+  hookIdx = 0; hooks = [];
+  const vacio = sandbox.PlanPreventivoSeccion({ paquetes: [], setPaquetes: () => {}, clientes: [], setVentas: () => {}, tarifasVet: [] });
+  if (vacio !== null) errores.push("plan preventivo fuera de venta: la seccion no debe salir sin planes vendidos");
+}
 (() => {
   const fallo = (m) => errores.push("plan preventivo: " + m);
   const cat = enVM("PLANES_PREVENTIVOS");
