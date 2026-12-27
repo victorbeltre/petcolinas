@@ -500,6 +500,7 @@ RAZA DE CADA MASCOTA (Victor, mismo dia, EN PRUEBA): al facturar en Ventas y en 
 portales, si la ficha existe y le falta la raza (o el tamaño, en perros) se pregunta
 (`pedirRazaSiFalta`; se insiste una vez; nunca traba la caja). En Clientes, tarjeta "Sin raza o
 tamaño" que filtra esas fichas (`mascotaSinRaza`). Al 27 dic: 354 sin raza, 427 con algo faltante.
+Es un RECORDATORIO (Victor): pide preguntarle al dueño en persona o por WhatsApp; vacio = sigue. No se envia nada al cliente.
 
 ## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
 Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las

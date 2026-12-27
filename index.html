@@ -10132,8 +10132,9 @@ function pedirDiasProximaCita(mascota) {
 }
 // ── "Tenemos que saber la raza de cada mascota" (Victor, 27 dic 2026) ──
 // La raza y el tamaño deciden cada cuanto vuelve a bañarse. Se piden al
-// facturar, cuando el dueño esta delante, solo si la ficha existe y le faltan.
-// Nunca traba la caja: si no lo saben, se sigue (la ficha sale en "Sin raza").
+// facturar como RECORDATORIO para quien atiende (preguntarle al dueño en persona o
+// por WhatsApp), solo si la ficha existe y le faltan. No se le manda nada al
+// cliente y nunca traba la caja: si no lo saben, se sigue (sale en "Sin raza").
 const faltaDato = (t) => !String(t || "").replace(/[-?.\s]/g, "");
 function mascotaSinRaza(c) {
   if (!c) return false;
@@ -10146,14 +10147,16 @@ function pedirRazaSiFalta(nombreMascota, clientes, setClientes) {
   const nombre = ficha.nombreMascota || nombreMascota;
   const cambios = {};
   if (faltaDato(ficha.raza)) {
-    const q = "\u{1F43E} \xBFDe qu\xE9 raza es " + nombre + "?\n\n" +
-      "La raza y el tama\xF1o deciden cada cu\xE1nto le toca el pr\xF3ximo ba\xF1o.\nSi no tiene raza definida, escribe: Mestizo";
-    let r = String(window.prompt(q, "") || "").trim();
-    if (!r) r = String(window.prompt("Tenemos que saber la raza de cada mascota.\n\n" + q, "") || "").trim();
+    // Recordatorio, no obligacion (Victor, 27 dic 2026): quien factura le pregunta
+    // al dueño, en persona o por WhatsApp, y lo anota. Si no lo sabe, sigue.
+    const r = String(window.prompt("\u{1F4CB} Recordatorio: a " + nombre + " le falta la raza en su ficha.\n\n" +
+      "Preg\xFAntale al due\xF1o (en persona o por WhatsApp) y an\xF3tala aqu\xED. Es muy importante: con la raza " +
+      "se calcula cada cu\xE1nto le toca el pr\xF3ximo ba\xF1o.\nSi no tiene raza definida, escribe: Mestizo\n\n" +
+      "Si ahora no lo sabes, d\xE9jalo vac\xEDo: la mascota queda en Clientes > Sin raza o tama\xF1o.", "") || "").trim();
     if (r) cambios.raza = r;
   }
   if ((!ficha.especie || /perro/i.test(ficha.especie)) && faltaDato(ficha.tamano)) {
-    const t = String(window.prompt("\xBFDe qu\xE9 tama\xF1o es " + nombre + "?\n\n1 = Peque\xF1o (menos de 10 kg)\n2 = Mediano (10 a 25 kg)\n3 = Grande (m\xE1s de 25 kg)", "") || "").trim();
+    const t = String(window.prompt("\u{1F4CB} Recordatorio: a " + nombre + " le falta el tama\xF1o en su ficha.\n\n1 = Peque\xF1o (menos de 10 kg)\n2 = Mediano (10 a 25 kg)\n3 = Grande (m\xE1s de 25 kg)\n\nSi ahora no lo sabes, d\xE9jalo vac\xEDo.", "") || "").trim();
     const opc = { "1": "Peque\xF1o (< 10 kg)", "2": "Mediano (10\u201325 kg)", "3": "Grande (> 25 kg)" };
     if (opc[t]) cambios.tamano = opc[t];
   }
