@@ -478,6 +478,21 @@ reservan su numero en la base al crearse. Si cambia fecha/mascota (cambia el id)
 mueve con `pc_mover_numero_factura`. Sin respuesta de la base cae al contador local de antes.
 Numeros viejos repetidos (antes del 2018) se dejan como estan; los nuevos son unicos (indice).
 
+## REGISTRO DE FACTURAS POR FECHAS (28 dic 2026, Victor)
+Facturas -> "Imprimir registro" (desde/hasta): numero, fecha, mascota (y dueño), detalle con la
+etiqueta Servicio o Producto y su monto, total, forma de pago (con la CUENTA de la transferencia, o
+credito/debito) y estado (Pagada, o Pendiente con lo que debe y lo que ya pago). Hoja carta
+horizontal. SOLO LEE. `registroFacturas` arma los datos y `htmlRegistroFacturas` la hoja.
+- La fuente son las VENTAS (`ventaIds`), no la factura guardada: ahi estan la cuenta (`banco`), los
+  abonos y el producto. Mandan los abonos; nunca se paga mas que el total de la factura.
+- Servicio/Producto (`tipoLineaFactura`): tarifa o palabra de servicio = Servicio; lo demas = Producto
+  (la misma regla de Nomina). El area de la venta NO sirve: hay productos cobrados como grooming.
+- Lo que no se anoto se dice, no se adivina: "cuenta no anotada", "no se anoto si credito o debito".
+  Credito/debito solo existe desde dic 2026 (M42); antes decia "Tarjeta" a secas.
+- Facturas guardadas cuya venta cambio de nombre salian dos veces: la copia vieja no se cuenta y se
+  dice al pie. Ventas iguales repetidas en una factura SI se cuentan y se avisan al pie "Por revisar"
+  (ene-jun 2026: el historico se importo dos veces, ids 10xxx/30xxx y 70xxx).
+
 ## PROXIMA CITA EN EL WHATSAPP DEL PORTAL VETERINARIO (22 dic 2026)
 Victor: lo mismo que la factura del admin, en "Facturar" de la doctora. Los botones 💬 y ✅
 ("mascota lista") de "Servicios del dia" agregan "Su proxima cita" + enlace de Google Calendar

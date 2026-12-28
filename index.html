@@ -2406,6 +2406,238 @@ function nombreForma(a) {
   const base = FORMA_LARGA[String((a && a.forma) || "").toLowerCase()] || (a && a.forma) || "Pago";
   return a && a.banco ? base + " " + a.banco : base;
 }
+// ─── REGISTRO DE FACTURAS POR FECHAS (Victor, 28 dic 2026) ───────────────────
+// Facturas -> "Imprimir registro": numero, fecha, mascota, total, detalle (servicio
+// o producto), forma de pago con la CUENTA de la transferencia o credito/debito, y
+// si esta pagada o pendiente. Solo LEE: no cambia ninguna venta. La fuente es la
+// venta (f.ventaIds), no la factura guardada, porque ahi estan el area, la cuenta
+// (`banco`) y los abonos. Lo que no se anoto se dice ("cuenta no anotada"), no se
+// adivina.
+const RF_SERVICIO_INI = /^(bano|ban\b|corte|cote\b|dese[nr]r|deslan|desgan|groo?ming|servicio|consulta|vacunas?\b|(quintuple|sextuple|giardia|bordetella|rabia)\b|mi primera vacuna|refuerzo|complet|test\b|prueba|kit diagnost|apli|colocacion|desparasitacion|desparacitacion|hemograma|copro|citolog|muestra|muesta|toma de muestra|limpieza|fluidoterapia|hidratacion|sedacion|ecograf|sonograf|radiograf|tratamiento|cirug|esteriliz|castra|sutura|envio|transporte)/;
+const RF_PRODUCTO = /(nex ?g|bravecto|ferox|frontline|simparica|shampoo|shampu|champu|colonia|collar|correa|pechera|perchera|guante|alimento|comida|juguete|training pads|\btabletas?\b|suspension|jarabe|\bcrema\b)/;
+const RF_SERVICIO = /\b(bano|corte|desenr|deslan|grooming|consulta|vacuna|refuerzo|prueba|aplicacion|desparasitacion|hemograma|coprolog|citolog|muestra|cirug|esteriliz|castra|sutura|ecograf|sonograf|radiograf)/;
+const RF_OTRO = /^(diferencia de pago|saldo de|ingreso de|propina|laura realizo|pago ademas|mixta$|total$)/;
+// "2x Baño pequeño" o "(2) Baño pequeño": la cantidad viene escrita en el nombre.
+function rfCantidad(nombre, qty) {
+  let n = String(nombre || "").trim(), cant = parseInt(qty) || 1;
+  const m = n.match(/^(?:\((\d+)\)|(\d+)\s*x)\s+/i);
+  if (m) { cant = Number(m[1] || m[2]) || cant; n = n.slice(m[0].length).trim(); }
+  return { nombre: n, cant };
+}
+// Regla de Victor (29 oct): lo que no es un servicio de la tabla es PRODUCTO, aunque
+// se haya cobrado dentro de una venta de grooming o veterinaria.
+function tipoLineaFactura(nombre, opts = {}) {
+  const n = normalizarTextoInv(rfCantidad(nombre).nombre);
+  if (!n) return "Otro";
+  if (RF_OTRO.test(n)) return "Otro";
+  if ((opts.tarifas || []).some((t) => normalizarTextoInv(t.nombre) === n)) return "Servicio";
+  if (RF_SERVICIO_INI.test(n)) return "Servicio";
+  if (opts.prodId || coincidenciaInventario(rfCantidad(nombre).nombre, opts.inventario)) return "Producto";
+  if (RF_PRODUCTO.test(n)) return "Producto";
+  return RF_SERVICIO.test(n) ? "Servicio" : "Producto";
+}
+// Corta por "+" sin romper lo que va entre parentesis ("Refuerzo anual (consulta + ...)").
+function rfPartes(texto) {
+  return String(texto || "").split(/\+(?![^(]*\))/).map((s) => s.trim()).filter(Boolean);
+}
+// Renglones de una venta: [{ tipo, nombre, cant, desc, monto }]. `monto` null cuando la
+// venta es un solo precio por varias cosas distintas: no se inventa cuanto costo cada una.
+function lineasVentaRegistro(v, opts = {}) {
+  const items = Array.isArray(v.items) && v.items.length
+    ? v.items.map((it) => ({ nombre: it.nombre || it.descripcion || v.servicio || "", qty: it.qty || it.cantidad, prodId: it.prodId,
+        desc: Number(it.descPct) || 0, monto: Number(it.subtotal ?? it.precio) || 0 }))
+    : [{ nombre: v.descripcion || v.servicio || "", qty: 1, desc: 0, monto: Number(v.total) || 0 }];
+  return items.flatMap((it) => {
+    const { nombre, cant } = rfCantidad(it.nombre, it.qty);
+    const partes = rfPartes(nombre).map((p) => ({ p: rfCantidad(p), tipo: tipoLineaFactura(p, opts) }));
+    const varios = partes.length > 1 && new Set(partes.map((x) => x.tipo)).size > 1;
+    if (!varios) return [{ tipo: tipoLineaFactura(nombre, { ...opts, prodId: it.prodId }), nombre: nombre || "Sin detalle", cant, desc: it.desc, monto: it.monto }];
+    return partes.map((x) => ({ tipo: x.tipo, nombre: x.p.nombre, cant: x.p.cant, desc: 0, monto: null }));
+  });
+}
+// Cuenta a la que entro una transferencia, leida del texto de la forma de pago o de
+// la columna `banco`. Las formas viejas solo dicen el banco (sin titular).
+function rfCuenta(texto) {
+  const t = normalizarTextoInv(texto);
+  const exacta = CUENTAS_TRANSFERENCIA.find((c) => t.includes(normalizarTextoInv(c)));
+  if (exacta) return { nombre: exacta, titular: true };
+  const banco = /reserv|resevas/.test(t) ? "Banreservas" : /popula[rt]/.test(t) ? "Popular" : /santa ?cruz/.test(t) ? "Santa Cruz" : "";
+  if (/empresarial/.test(t) && banco) return { nombre: banco + " (cuenta empresarial)", titular: true };
+  const quien = /laura/.test(t) ? " Laura" : /victor/.test(t) ? " Victor" : "";
+  if (!banco) return /cuenta victor/.test(t) ? { nombre: "Cuenta de Victor", titular: true } : null;
+  return { nombre: banco + quien, titular: !!quien };
+}
+// Forma de pago para leer: { metodo, detalle, falta }. `falta` = no se anoto la cuenta
+// o si la tarjeta fue de credito o debito.
+function formaPagoRegistro(forma, banco) {
+  const original = String(forma || "").trim(), t = normalizarTextoInv(original);
+  if (!t) return { metodo: "No anotada", detalle: "", falta: true };
+  if (/pendiente/.test(t)) return { metodo: "Pendiente", detalle: "", falta: false };
+  if (/sin cobro|no se le cobr/.test(t)) return { metodo: "Sin cobro", detalle: "", falta: false };
+  if (/plan preventivo/.test(t)) return { metodo: "Plan preventivo", detalle: "", falta: false };
+  const ef = /efectivo/.test(t), tj = /tarjeta/.test(t), tr = /transfer|trasferencia|popula[rt]|reserv|resevas|santa ?cruz|cuenta victor/.test(t);
+  if (ef + tj + tr > 1 || (/reserv|resevas/.test(t) && /popula[rt]/.test(t))) return { metodo: original.charAt(0).toUpperCase() + original.slice(1), detalle: "", falta: false };
+  if (ef) return { metodo: "Efectivo", detalle: "", falta: false };
+  if (tj) {
+    if (/credito/.test(t)) return { metodo: "Tarjeta de crédito", detalle: "", falta: false };
+    if (/debito/.test(t)) return { metodo: "Tarjeta de débito", detalle: "", falta: false };
+    return { metodo: "Tarjeta", detalle: "no se anotó si crédito o débito", falta: true };
+  }
+  if (tr) {
+    const a = rfCuenta(original), b = rfCuenta(banco);
+    const c = a && (a.titular || !b || !b.titular || !b.nombre.startsWith(a.nombre)) ? a : (b || a);
+    return { metodo: "Transferencia", detalle: c ? c.nombre : "cuenta no anotada", falta: !c };
+  }
+  return { metodo: /[a-z]/.test(t) ? original : "No anotada", detalle: /[a-z]/.test(t) ? "" : original, falta: !/[a-z]/.test(t) };
+}
+// Lo pagado y como. Mandan los abonos (es lo que cuenta Caja); una venta sin abonos se
+// pago entera con su forma de pago. En facturas viejas el abono de TODA la factura quedo
+// en la primera venta: por eso nunca se pasa del total de la factura.
+function pagosRegistro(f, vs) {
+  const total = redondeo2(f.total);
+  if (total <= 0) return { pagos: [], debe: 0, pagado: 0 };   // cortesia: no hay nada que cobrar
+  const crudos = [];
+  if (vs.length) {
+    vs.forEach((v) => abonosDe(v).forEach((a) => crudos.push({ forma: a.forma, banco: a.banco || v.banco, monto: Number(a.monto) || 0 })));
+    vs.forEach((v) => { if (!tieneAbonos(v) && !esPagoPendiente(v)) crudos.push({ forma: v.formaPago || v.formapago, banco: v.banco, monto: Number(v.total) || 0 }); });
+  } else if (f.estado !== "pendiente") crudos.push({ forma: f.metodoPago, banco: "", monto: total });
+  let resta = total;
+  const pagos = [];
+  crudos.forEach((c) => {
+    const monto = redondeo2(Math.min(c.monto, resta));
+    if (monto <= 0) return;
+    resta = redondeo2(resta - monto);
+    const fp = formaPagoRegistro(c.forma, c.banco);
+    const igual = pagos.find((p) => p.metodo === fp.metodo && p.detalle === fp.detalle);
+    if (igual) igual.monto = redondeo2(igual.monto + monto); else pagos.push({ ...fp, monto });
+  });
+  // El ITBIS de la factura no esta en las ventas: si nada quedo pendiente, se pago tambien.
+  if (resta > 0.5 && f.estado !== "pendiente" && pagos.length) { pagos[pagos.length - 1].monto = redondeo2(pagos[pagos.length - 1].monto + resta); resta = 0; }
+  const debe = resta > 0.5 ? resta : 0;
+  return { pagos, debe, pagado: redondeo2(total - debe) };
+}
+// Arma el registro. `facturas` ya viene filtrada por fecha.
+//  - `copias`: facturas guardadas cuya venta ya sale con otro numero (se corrigio el
+//    nombre de la mascota o era una factura vieja importada): no se cuentan dos veces.
+//  - `repetidas`: dos ventas iguales (dia, mascota, detalle y monto) en la misma factura.
+//    NO se quitan: puede ser cierto. Se avisa para que alguien las revise.
+function registroFacturas(facturas, ventas, opts = {}) {
+  const porId = new Map((ventas || []).map((v) => [String(v.id), v]));
+  const deVentas = (f) => (f.ventaIds || []).map((id) => porId.get(String(id))).filter(Boolean);
+  const vivas = facturas.filter((f) => (f.ventaIds || []).length), sueltas = facturas.filter((f) => !(f.ventaIds || []).length);
+  const huella = (its) => (its || []).map((i) => normalizarTextoInv(i.descripcion)).filter(Boolean).sort().join("|");
+  const primera = (s) => normalizarTextoInv(s).split(" ")[0];
+  // Lo que suma una venta anotada dos veces dentro de la misma factura.
+  const deMas = (f) => {
+    const vistas = new Set();
+    return redondeo2(deVentas(f).reduce((n, v) => {
+      const monto = Number(v.total) || 0, k = normalizarTextoInv(v.descripcion || v.servicio) + "|" + monto;
+      if (vistas.has(k)) return n + monto;
+      vistas.add(k); return n;
+    }, 0));
+  };
+  const usadas = new Set(), nombres = new Map(), copias = [], quedan = [];
+  sueltas.forEach((s) => {
+    const igual = (a) => Math.abs(a - (Number(s.total) || 0)) < 1;
+    const par = vivas.find((f) => !usadas.has(f.id) && f.fecha === s.fecha && (igual(Number(f.total) || 0) || igual((Number(f.total) || 0) - deMas(f))) &&
+      (huella(f.items) === huella(s.items) || (primera(s.mascota) && primera(s.mascota) === primera(f.mascota))));
+    if (!par) { quedan.push(s); return; }
+    usadas.add(par.id);
+    if (!String(par.mascota || "").trim() && s.mascota) nombres.set(par.id, s);
+    copias.push({ numero: s.numero, mascota: s.mascota || "", total: Number(s.total) || 0, con: par.numero });
+  });
+  const repetidas = [];
+  const filas = vivas.concat(quedan)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha) || (parseInt(a.numero) || 0) - (parseInt(b.numero) || 0))
+    .map((f) => {
+      const vs = deVentas(f), nom = nombres.get(f.id) || f;
+      const lineas = vs.length ? vs.flatMap((v) => lineasVentaRegistro(v, opts))
+        : (f.items || []).flatMap((it) => lineasVentaRegistro({ items: [{ nombre: it.descripcion, qty: it.cantidad, descPct: it.descuento,
+            subtotal: Math.round((parseFloat(it.precio) || 0) * (parseInt(it.cantidad) || 1) * (1 - (parseFloat(it.descuento) || 0) / 100)) }] }, opts));
+      // Descuento hecho al total de la venta: sin este renglon el detalle no cuadra con el total.
+      const suma = lineas.reduce((n, l) => n + (l.monto || 0), 0);
+      if (lineas.every((l) => l.monto != null) && suma - f.total > 1) lineas.push({ tipo: "Descuento", nombre: "Descuento en la venta", cant: 1, desc: 0, monto: redondeo2(f.total - suma) });
+      const sobra = deMas(f);
+      if (sobra > 0) repetidas.push({ numero: f.numero, mascota: nom.mascota || "", monto: sobra });
+      return { numero: f.numero, fecha: f.fecha, mascota: nom.mascota || "", propietario: nom.propietario || "", total: redondeo2(f.total), lineas, ...pagosRegistro(f, vs) };
+    });
+  const suma = (k) => redondeo2(filas.reduce((n, x) => n + (x[k] || 0), 0));
+  return { filas, copias, repetidas, total: suma("total"), pagado: suma("pagado"), debe: suma("debe") };
+}
+function htmlRegistroFacturas(reg, desde, hasta) {
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const rd = (n) => "RD$ " + (Number(n) || 0).toLocaleString("es-DO");
+  const dia = (f) => String(f || "").slice(0, 10).split("-").reverse().join("/");
+  const pagosTxt = (r) => r.pagos.length === 0 ? "—" : r.pagos.map((p) => `<div class="pago"><b>${esc(p.metodo)}</b>` +
+    (p.detalle ? `<div class="${p.falta ? "falta" : "cuenta"}">${esc(p.detalle)}</div>` : "") +
+    (r.pagos.length > 1 || r.debe > 0 ? `<div class="cuenta">${rd(p.monto)}</div>` : "") + `</div>`).join("");
+  const estado = (r) => r.debe > 0
+    ? `<b class="debe">Pendiente</b><div class="debe">Debe ${rd(r.debe)}</div>` + (r.pagado > 0 ? `<div class="cuenta">Pagó ${rd(r.pagado)}</div>` : "")
+    : r.total <= 0 ? `<span class="cuenta">Sin cobro</span>` : `<b class="ok">Pagada</b>`;
+  const linea = (l) => `<div class="lin"><span class="tipo ${l.tipo === "Producto" ? "prod" : l.tipo === "Servicio" ? "serv" : ""}">${l.tipo}</span>` +
+    `<span class="nom">${l.cant > 1 ? l.cant + " x " : ""}${esc(l.nombre)}${l.desc > 0 ? ` <i>(-${l.desc}%)</i>` : ""}</span>` +
+    `<span class="mon">${l.monto == null ? "" : rd(l.monto)}</span></div>`;
+  const listaNum = (xs, f) => xs.slice(0, 40).map(f).join("; ") + (xs.length > 40 ? `; y ${xs.length - 40} más` : "");
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+    <meta name="viewport" content="width=1000">
+    <title>Registro de facturas ${desde} a ${hasta} - PetColinas</title>
+    <style>
+      @page { size: letter landscape; margin: 10mm; }
+      * { margin:0; padding:0; box-sizing:border-box; }
+      body { font-family: Arial, Helvetica, sans-serif; padding:20px; color:#1a1d23; font-size:11.5px; line-height:1.35;
+             -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+      .header { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:12px; padding-bottom:10px; border-bottom:3px solid #1a6b3a; }
+      .header h1 { font-size:18px; color:#1a6b3a; }
+      .sub { font-size:11px; color:#5a6472; margin-top:3px; }
+      .rango { text-align:right; font-size:12px; }
+      table { width:100%; border-collapse:collapse; }
+      th { background:#1a6b3a; color:#fff; padding:6px 8px; text-align:left; font-size:11px; }
+      td { padding:6px 8px; vertical-align:top; border-bottom:1px solid #d5dbe0; }
+      tr { break-inside:avoid; page-break-inside:avoid; }
+      .num { white-space:nowrap; } .der { text-align:right; white-space:nowrap; }
+      .cuenta { color:#5a6472; font-size:10.5px; } .falta { color:#9a5b00; font-size:10.5px; }
+      .pago + .pago { margin-top:4px; padding-top:4px; border-top:1px dotted #c3cad0; }
+      .ok { color:#1a6b3a; } .debe { color:#b8232a; }
+      .lin { display:flex; gap:7px; align-items:baseline; } .lin + .lin { margin-top:3px; }
+      .tipo { flex:none; width:58px; text-align:center; font-size:9.5px; font-weight:700; border:1px solid #c3cad0; border-radius:4px; padding:1px 0; color:#5a6472; }
+      .tipo.serv { border-color:#1a6b3a; color:#1a6b3a; } .tipo.prod { border-color:#b46a00; color:#9a5b00; background:#fff7e8; }
+      .nom { flex:1; } .mon { white-space:nowrap; color:#5a6472; }
+      .totales { margin:12px 0 0 auto; width:300px; break-inside:avoid; }
+      .totales div { display:flex; justify-content:space-between; padding:4px 8px; font-size:12.5px; }
+      .totales .t { font-weight:800; border-top:2px solid #1a6b3a; color:#1a6b3a; font-size:14px; }
+      .notas { margin-top:14px; font-size:10.5px; color:#3a4350; border:1px solid #d5dbe0; border-radius:6px; padding:8px 10px; break-inside:avoid; }
+      .notas p + p { margin-top:5px; }
+      .footer { margin-top:12px; text-align:center; color:#5a6472; font-size:10px; }
+      @media print { body { padding:0; } }
+    </style></head><body>
+    <div class="header">
+      <div><h1>PetColinas — Registro de facturas</h1><div class="sub">Plaza Las Colinas, Santo Domingo Oeste \xB7 Tel: 809-752-6806</div></div>
+      <div class="rango"><div><b>Del</b> ${dia(desde)} <b>al</b> ${dia(hasta)}</div><div class="sub">${reg.filas.length} factura${reg.filas.length === 1 ? "" : "s"}</div></div>
+    </div>
+    <table>
+      <colgroup><col style="width:6%"><col style="width:8%"><col style="width:16%"><col style="width:36%"><col style="width:9%"><col style="width:14%"><col style="width:11%"></colgroup>
+      <thead><tr><th>Factura</th><th>Fecha</th><th>Mascota</th><th>Detalle de lo que pagó</th><th class="der">Total</th><th>Forma de pago</th><th>Estado</th></tr></thead>
+      <tbody>${reg.filas.map((r) => `<tr>
+        <td class="num"><b>${r.numero ? "#" + esc(r.numero) : "—"}</b></td>
+        <td class="num">${dia(r.fecha)}</td>
+        <td><b>${esc(r.mascota.trim()) || "Sin nombre"}</b>${r.propietario && normalizarTextoInv(r.propietario) !== normalizarTextoInv(r.mascota) ? `<div class="cuenta">${esc(r.propietario)}</div>` : ""}</td>
+        <td>${r.lineas.map(linea).join("")}</td>
+        <td class="der"><b>${rd(r.total)}</b></td>
+        <td>${pagosTxt(r)}</td>
+        <td>${estado(r)}</td></tr>`).join("")}</tbody>
+    </table>
+    <div class="totales">
+      <div><span>Pagado</span><span>${rd(reg.pagado)}</span></div>
+      <div><span>Pendiente por cobrar</span><span>${rd(reg.debe)}</span></div>
+      <div class="t"><span>Total facturado</span><span>${rd(reg.total)}</span></div>
+    </div>
+    ${reg.repetidas.length || reg.copias.length ? `<div class="notas">
+      ${reg.repetidas.length ? `<p><b>Por revisar:</b> ${reg.repetidas.length === 1 ? "esta factura tiene" : "estas facturas tienen"} la misma venta anotada dos veces (mismo detalle y monto). Si no es correcto, el total está ${rd(reg.repetidas.reduce((n, x) => n + x.monto, 0))} por encima: ${listaNum(reg.repetidas, (x) => `#${esc(x.numero)} ${esc(x.mascota.trim())} (${rd(x.monto)})`)}.</p>` : ""}
+      ${reg.copias.length ? `<p><b>No se cuentan:</b> ${reg.copias.length === 1 ? "esta factura vieja, porque su venta ya sale" : "estas facturas viejas, porque su venta ya sale"} arriba con otro número: ${listaNum(reg.copias, (x) => `#${esc(x.numero)} ${esc(x.mascota.trim())} (ahora #${esc(x.con)})`)}.</p>` : ""}
+    </div>` : ""}
+    <div class="footer">Generado el ${dia(hoy())} \xB7 PetColinas</div>
+    </body></html>`;
+}
 // ¿Ya toca escribirle al cliente para que termine de saldar?
 function tocaRecordar(v, hoyStr) {
   const f = String((v && (v.fechaRecordatorio || v.fecharecordatorio)) || "").slice(0, 10);
@@ -6795,74 +7027,12 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   function imprimirRegistroFacturas(desde, hasta) {
     if (!desde || !hasta) { avisar("Escoge la fecha de inicio y la fecha final."); return; }
     if (desde > hasta) { avisar("La fecha de inicio no puede ser posterior a la fecha final."); return; }
-    const lista = todasFacturas
-      .filter((f) => f.fecha >= desde && f.fecha <= hasta)
-      .sort((a, b) => a.fecha.localeCompare(b.fecha) || (parseInt(a.numero) || 0) - (parseInt(b.numero) || 0));
+    const lista = todasFacturas.filter((f) => f.fecha >= desde && f.fecha <= hasta);
     if (lista.length === 0) { avisar("No hay facturas entre " + desde + " y " + hasta + "."); return; }
-    const totalGeneral = lista.reduce((s, f) => s + (Number(f.total) || 0), 0);
+    const reg = registroFacturas(lista, ventas, { inventario, tarifas: [...(tarifasGrooming || []), ...(tarifasVet || [])] });
     const win = window.open("", "_blank");
-    win.document.write(`
-      <!DOCTYPE html><html><head>
-      <meta charset="UTF-8">
-      <title>Registro de facturas ${desde} a ${hasta} - PetColinas</title>
-      <style>
-        * { margin:0; padding:0; box-sizing:border-box; }
-        body { font-family: Arial, sans-serif; padding:40px; color:#1a1d23; font-size:13px; }
-        .header { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:24px; padding-bottom:16px; border-bottom:3px solid #1a6b3a; }
-        .header h1 { font-size:18px; color:#1a6b3a; }
-        .header .rango { text-align:right; font-size:13px; color:#5a6472; }
-        table { width:100%; border-collapse:collapse; margin-bottom:20px; }
-        thead tr { background:#1a6b3a; color:#fff; }
-        thead th { padding:8px 10px; text-align:left; font-size:12px; }
-        tbody tr { border-bottom:1px solid #e0e4e8; }
-        tbody td { padding:7px 10px; font-size:12.5px; }
-        tbody tr:nth-child(even) { background:#f8f9fa; }
-        tfoot td { padding:10px; font-size:14px; font-weight:800; color:#1a6b3a; border-top:2px solid #1a6b3a; }
-        .footer { margin-top:24px; text-align:center; color:#5a6472; font-size:11px; }
-        @media print { body { padding:16px; } }
-      </style>
-      </head><body>
-      <div class="header">
-        <div>
-          <h1>\u{1F43E} PetColinas — Registro de facturas</h1>
-          <div style="font-size:12px;color:#5a6472;margin-top:4px;">Plaza Las Colinas, Santo Domingo Oeste \xB7 Tel: 809-752-6806</div>
-        </div>
-        <div class="rango">
-          <div><strong>Del:</strong> ${desde}</div>
-          <div><strong>Al:</strong> ${hasta}</div>
-          <div style="margin-top:4px;">${lista.length} factura(s)</div>
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Fecha</th>
-            <th>Mascota</th>
-            <th>Cliente</th>
-            <th style="text-align:right">Total</th>
-            <th>Forma de pago</th>
-            <th>Estado</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${lista.map((f) => `<tr>
-            <td>#${f.numero}</td>
-            <td>${f.fecha}</td>
-            <td>${f.mascota || "—"}</td>
-            <td>${f.propietario || "—"}</td>
-            <td style="text-align:right">RD$ ${(Number(f.total) || 0).toLocaleString("es-DO")}</td>
-            <td>${formaPagoDeFactura(f)}</td>
-            <td>${f.estado === "pendiente" ? "Pendiente" : "Pagada"}</td>
-          </tr>`).join("")}
-        </tbody>
-        <tfoot>
-          <tr><td colspan="4">TOTAL</td><td style="text-align:right">RD$ ${totalGeneral.toLocaleString("es-DO")}</td><td colspan="2"></td></tr>
-        </tfoot>
-      </table>
-      <div class="footer">Generado el ${hoy()} \xB7 PetColinas</div>
-      </body></html>
-    `);
+    if (!win) { avisar("El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio.", "error"); return; }
+    win.document.write(htmlRegistroFacturas(reg, desde, hasta));
     win.document.close();
     setTimeout(() => win.print(), 500);
   }
@@ -7624,7 +7794,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       /* @__PURE__ */ React.createElement("td", { style: { padding: "12px 14px", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, color: libre ? C.verde : C.gold } }, c.grooming)),
       /* @__PURE__ */ React.createElement("td", { style: { padding: "12px 14px", minWidth: 160 } }, libre ? /* @__PURE__ */ React.createElement("div", { style: { background: "#d4edda", color: "#155724", borderRadius: 20, padding: "4px 12px", fontSize: 12, fontWeight: 700, textAlign: "center" } }, "\u{1F389} \xA1BA\xD1O GRATIS!") : /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { background: "#e0e4e8", borderRadius: 20, height: 8, overflow: "hidden", marginBottom: 4 } }, /* @__PURE__ */ React.createElement("div", { style: { width: `${pct}%`, height: "100%", background: pct >= 80 ? C.verde : pct >= 50 ? C.gold : C.naranja, borderRadius: 20, transition: "width 0.3s" } })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: C.grisd } }, c.grooming, "/10 \u2014 faltan ", 10 - c.grooming)))
     );
-  }))))), showImprimirRango && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999 }, onClick: () => setShowImprimirRango(false) }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 14, padding: 24, width: 340, maxWidth: "90vw" }, onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 17, marginBottom: 4 } }, "\u{1F5A8}️ Imprimir registro de facturas"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12.5, color: C.grisd, marginBottom: 16 } }, "Escoge el rango de fechas a imprimir."), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginBottom: 4, fontWeight: 600 } }, "Desde"), /* @__PURE__ */ React.createElement("input", { type: "date", value: rangoDesde, onChange: (e) => setRangoDesde(e.target.value), style: { width: "100%", padding: 10, borderRadius: 8, border: "1px solid #e0e4e8", marginBottom: 12, fontSize: 14, boxSizing: "border-box" } }), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginBottom: 4, fontWeight: 600 } }, "Hasta"), /* @__PURE__ */ React.createElement("input", { type: "date", value: rangoHasta, onChange: (e) => setRangoHasta(e.target.value), style: { width: "100%", padding: 10, borderRadius: 8, border: "1px solid #e0e4e8", marginBottom: 18, fontSize: 14, boxSizing: "border-box" } }), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => setShowImprimirRango(false), style: { flex: 1, padding: 10, borderRadius: 8, border: "1px solid #e0e4e8", background: "#fff", cursor: "pointer", fontWeight: 600, fontSize: 14 } }, "Cancelar"), /* @__PURE__ */ React.createElement("button", { onClick: () => { imprimirRegistroFacturas(rangoDesde, rangoHasta); setShowImprimirRango(false); }, style: { flex: 1, padding: 10, borderRadius: 8, border: "none", background: C.verde, color: "#fff", cursor: "pointer", fontWeight: 700, fontSize: 14 } }, "\u{1F5A8}️ Imprimir")))));
+  }))))), showImprimirRango && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", top: 0, left: 0, width: "100vw", height: "100%", background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999 }, onClick: () => setShowImprimirRango(false) }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 14, padding: 24, width: 340, maxWidth: "90vw" }, onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 17, marginBottom: 4 } }, "\u{1F5A8}️ Imprimir registro de facturas"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12.5, color: C.grisd, marginBottom: 16 } }, "Sale cada factura con su detalle, forma de pago y estado."), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginBottom: 4, fontWeight: 600 } }, "Desde"), /* @__PURE__ */ React.createElement("input", { type: "date", value: rangoDesde, onChange: (e) => setRangoDesde(e.target.value), style: { width: "100%", padding: 10, borderRadius: 8, border: "1px solid #e0e4e8", marginBottom: 12, fontSize: 14, boxSizing: "border-box" } }), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginBottom: 4, fontWeight: 600 } }, "Hasta"), /* @__PURE__ */ React.createElement("input", { type: "date", value: rangoHasta, onChange: (e) => setRangoHasta(e.target.value), style: { width: "100%", padding: 10, borderRadius: 8, border: "1px solid #e0e4e8", marginBottom: 18, fontSize: 14, boxSizing: "border-box" } }), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => setShowImprimirRango(false), style: { flex: 1, padding: 10, borderRadius: 8, border: "1px solid #e0e4e8", background: "#fff", cursor: "pointer", fontWeight: 600, fontSize: 14 } }, "Cancelar"), /* @__PURE__ */ React.createElement("button", { onClick: () => { imprimirRegistroFacturas(rangoDesde, rangoHasta); setShowImprimirRango(false); }, style: { flex: 1, padding: 10, borderRadius: 8, border: "none", background: C.verde, color: "#fff", cursor: "pointer", fontWeight: 700, fontSize: 14 } }, "\u{1F5A8}️ Imprimir")))));
 }
 // ─────────────────────────────────────────────────────────────
 // CANDIDATOS — Aspirantes a vacantes (vet). Estado + notas de Laura se guardan

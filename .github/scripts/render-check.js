@@ -74,6 +74,54 @@ function render(nombre, comp, props, prep, debeContener) {
   }
 }
 
+// Registro de facturas por fechas (Victor, 28 dic 2026): numero, fecha, mascota, total,
+// detalle (servicio o producto), forma de pago con su cuenta o credito/debito, y estado.
+(() => {
+  const mal = (m) => errores.push("Registro de facturas: " + m);
+  const fp = enVM("formaPagoRegistro"), reg = enVM("registroFacturas"), tipo = enVM("tipoLineaFactura");
+  const dice = (forma, banco, esperado) => { const r = fp(forma, banco), t = r.metodo + (r.detalle ? " / " + r.detalle : "");
+    if (t !== esperado) mal(`"${forma}" + "${banco}" debe leerse "${esperado}" y sale "${t}"`); };
+  dice("Transferencia Banreservas PetColinas", "Banreservas PetColinas", "Transferencia / Banreservas PetColinas");
+  dice("Transferencia", "Reservas", "Transferencia / Banreservas");
+  dice("Transferencia Reservas", "Banreservas PetColinas", "Transferencia / Banreservas PetColinas");
+  dice("popular", "", "Transferencia / Popular");
+  dice("Transferencia", "", "Transferencia / cuenta no anotada");
+  dice("Tarjeta de cr\u00E9dito", "", "Tarjeta de cr\u00E9dito");
+  dice("Tarjeta de d\u00E9bito", "", "Tarjeta de d\u00E9bito");
+  dice("tarjeta", "", "Tarjeta / no se anot\u00F3 si cr\u00E9dito o d\u00E9bito");
+  dice("efectivo", "", "Efectivo");
+  dice(null, "", "No anotada");
+  const opts = { tarifas: [{ nombre: "Ivermectina" }], inventario: [{ id: 7, nombre: "Aciflux" }] };
+  [["Ba\u00F1o peque\u00F1o", "Servicio"], ["2x Corte completo", "Servicio"], ["Ivermectina", "Servicio"], ["Aplicaci\u00F3n Panacob", "Servicio"],
+   ["Aciflux", "Producto"], ["Nexgard Spectra 2-3.5 kg", "Producto"], ["Peine para mascotas", "Producto"], ["Diferencia de pago", "Otro"]]
+    .forEach(([n, t]) => { if (tipo(n, opts) !== t) mal(`"${n}" debe salir como ${t} y sale ${tipo(n, opts)}`); });
+  const vs = [
+    // Factura vieja: el abono de TODA la factura quedo en la primera venta (no puede contar doble).
+    { id: 1, fecha: "2026-12-01", cliente: "Toby", total: 800, formaPago: "efectivo", abonado: 1550, abonos: [{ monto: 1550, forma: "Tarjeta de cr\u00E9dito" }], items: [{ nombre: "Ba\u00F1o peque\u00F1o", subtotal: 800 }] },
+    { id: 2, fecha: "2026-12-01", cliente: "Toby", total: 750, formaPago: "efectivo", abonos: [], items: [{ nombre: "Corte completo", subtotal: 750 }] },
+    // Abono parcial: pago 200 de 1000.
+    { id: 3, fecha: "2026-12-02", cliente: "Kira", total: 1000, formaPago: "Pago pendiente", abonado: 200, abonos: [{ monto: 200, forma: "efectivo" }], items: [{ nombre: "Nexgard", qty: 2, subtotal: 1000 }] },
+    // La misma venta anotada dos veces; y una venta sin nombre cuya factura guardada si lo tiene.
+    { id: 4, fecha: "2026-12-03", cliente: "Coco", total: 800, formaPago: "Transferencia", banco: "Popular Laura", abonos: [], descripcion: "Ba\u00F1o peque\u00F1o", items: [] },
+    { id: 5, fecha: "2026-12-03", cliente: "Coco", total: 800, formaPago: "Transferencia", banco: "Popular Laura", abonos: [], descripcion: "Ba\u00F1o peque\u00F1o", items: [] },
+    { id: 6, fecha: "2026-12-04", cliente: "", total: 1500, formaPago: "Tarjeta de d\u00E9bito", abonos: [], items: [{ nombre: "Consulta", subtotal: 1500 }] }
+  ];
+  const fac = (numero, fecha, mascota, total, ventaIds, estado, items) => ({ id: numero, numero, fecha, mascota, propietario: "", total, ventaIds, estado: estado || "pagada", items: items || [] });
+  const r = reg([fac("10", "2026-12-01", "Toby", 1550, ["1", "2"]), fac("11", "2026-12-02", "Kira", 1000, ["3"], "pendiente"),
+    fac("12", "2026-12-03", "Coco", 1600, ["4", "5"]), fac("13", "2026-12-04", "", 1500, ["6"], "pagada", [{ descripcion: "Consulta" }]),
+    fac("9", "2026-12-04", "Luna", 1500, undefined, "pagada", [{ descripcion: "Consulta" }])], vs, opts);
+  const f = (n) => r.filas.find((x) => x.numero === n);
+  if (r.filas.length !== 4 || r.total !== 5650 || r.pagado !== 4850 || r.debe !== 800) mal(`totales mal: ${r.filas.length} facturas, ${r.total} / ${r.pagado} / ${r.debe}`);
+  if (f("10").pagos.length !== 1 || f("10").pagos[0].monto !== 1550) mal("el abono de toda la factura se cuenta doble");
+  if (f("11").debe !== 800 || f("11").pagado !== 200) mal("abono parcial: debe 800, pago 200");
+  if (f("13").mascota !== "Luna" || r.copias.length !== 1) mal("la factura vieja repetida debe salir una sola vez, con el nombre de la mascota");
+  if (r.repetidas.length !== 1 || r.repetidas[0].monto !== 800) mal("no avisa de la venta anotada dos veces");
+  const h = enVM("htmlRegistroFacturas")(r, "2026-12-01", "2026-12-04");
+  ["#10", "01/12/2026", "Toby", "RD$ 1,550", "Servicio", "Producto", "2 x Nexgard", "Tarjeta de cr\u00E9dito", "Popular Laura", "Pagada", "Pendiente", "Debe RD$ 800"]
+    .forEach((t) => { if (!h.includes(t)) mal(`falta "${t}" en lo impreso`); });
+  if (/undefined|NaN|\[object/.test(h)) mal("sale undefined/NaN en lo impreso");
+})();
+
 const propsFact = { ventas, setVentas() {}, deleteVenta() {}, clientes,
   tarifasGrooming: sandbox.TARIFAS_GROOMING, tarifasVet: sandbox.TARIFAS_VET, inventario: [] };
 
