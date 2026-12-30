@@ -445,8 +445,11 @@ Naylan y Alexander ganan); los servicios siguen yendo a quien tiene la tarifa. "
 ## QUIEN VENDIO CADA RENGLON (30 dic 2026, Victor) — EN PRUEBA hasta su si
 En una factura mixta cada renglon lleva su vendedor. Regla de Victor: grooming = Alexander,
 veterinaria = Dra. Naylan (los dos salen solos); pet shop = SE PREGUNTA (Alexander, Naylan, Laura,
-Leydeli, Victor; a Leydeli el no la nombro, quedo por estar en la lista de antes). Sin migracion:
-`items` es jsonb y la clave nueva es `items[i].vendidoPor`.
+Victor: `VENDEDORES_PC`). Sin migracion: `items` es jsonb y la clave nueva es `items[i].vendidoPor`.
+- LEYDELI FUERA (Victor, 30 dic 2026): se quito de Vendido por, Cobrado por (Ventas) y Pagado por
+  (Gastos). Lo suyo NO se toca: sus ventas viejas se ven y calculan igual, y
+  al corregir una, su nombre sigue en ese renglon (`deAntes` en `VendedorRenglon`). render-check falla
+  si vuelve a una lista. Quien salga del equipo se quita igual: de las listas, nunca del historial.
 - `reglaVendedor` decide: servicio conocido = fijo; producto (farmacia o del inventario) = se
   pregunta y sin respuesta NO se guarda (`sinVendedor`); renglon escrito a mano cobrado como
   grooming/vet = sale puesto y se puede cambiar; muestra de regalo, envio y diferencia de pago = nadie.

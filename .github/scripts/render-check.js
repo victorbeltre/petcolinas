@@ -165,6 +165,16 @@ function render(nombre, comp, props, prep, debeContener) {
   const parte = enVM("parteDeVendedor")({ ...venta, total: 2400 }, "Naylan Perez");
   if (parte.total !== 700 || parte.items.length !== 2) mal("la parte de Naylan debe ser 700 y es " + parte.total);
   if (enVM("parteDeVendedor")(vieja, "Aylein") !== vieja) mal("una venta de un solo vendedor no se parte");
+  // Leydeli (Victor, 30 dic 2026): no sale en ninguna lista para escoger, pero lo suyo se conserva.
+  const lista = enVM("VENDEDORES_PC").map(([n]) => n).join();
+  if (lista !== "Alexander,Naylan,Laura,Victor") mal("la lista de vendedores debe ser Alexander, Naylan, Laura y Victor, y es " + lista);
+  if (/value:\s*"(Leydeli|e3)"/.test(html)) mal("Leydeli volvio a una lista desplegable");
+  const pinta = (linea) => JSON.stringify(enVM("VendedorRenglon")({ linea, opts, onCambiar() {} }));
+  if (/Leydeli/.test(pinta({ nombre: "Collar rojo", area: "farmacia" }))) mal("un renglon nuevo no debe ofrecer a Leydeli");
+  const suya = { recibidopor: "Leydeli Aybar", items: [{ nombre: "Collar rojo", area: "farmacia" }, { nombre: "Consulta", area: "veterinaria" }] };
+  const abierta = editar(suya);
+  if (!/Leydeli Aybar/.test(pinta(abierta[0])) || !/Leydeli Aybar/.test(pinta({ ...abierta[0], vendidoPor: "Laura" }))) mal("una venta vieja de Leydeli debe seguir mostrando su nombre al corregirla");
+  if (js(anotar(abierta, suya.recibidopor)) !== js({ items: suya.items, recibidopor: "Leydeli Aybar" })) mal("abrir y guardar una venta de Leydeli la cambia");
 })();
 
 const propsFact = { ventas, setVentas() {}, deleteVenta() {}, clientes,
