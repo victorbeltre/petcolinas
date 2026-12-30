@@ -440,6 +440,28 @@ VENDIDO POR (24 dic 2026, Victor): en Ventas, con Veterinaria o Farmacia, "Vendi
 vacio y es OBLIGATORIO (Naylan, Alexander, Laura, Leydeli, Victor): a veces vende la doctora y a
 veces quien esta en caja. Se guarda en recibidopor; el 5% de los productos va a quien vendio (solo
 Naylan y Alexander ganan); los servicios siguen yendo a quien tiene la tarifa. "Cobrado por" es aparte.
+(Desde el 30 dic 2026 ese dato es por RENGLON: ver la seccion siguiente.)
+
+## QUIEN VENDIO CADA RENGLON (30 dic 2026, Victor) — EN PRUEBA hasta su si
+En una factura mixta cada renglon lleva su vendedor. Regla de Victor: grooming = Alexander,
+veterinaria = Dra. Naylan (los dos salen solos); pet shop = SE PREGUNTA (Alexander, Naylan, Laura,
+Leydeli, Victor; a Leydeli el no la nombro, quedo por estar en la lista de antes). Sin migracion:
+`items` es jsonb y la clave nueva es `items[i].vendidoPor`.
+- `reglaVendedor` decide: servicio conocido = fijo; producto (farmacia o del inventario) = se
+  pregunta y sin respuesta NO se guarda (`sinVendedor`); renglon escrito a mano cobrado como
+  grooming/vet = sale puesto y se puede cambiar; muestra de regalo, envio y diferencia de pago = nadie.
+- `recibidopor` queda como RESUMEN ("Alexander + Naylan + Laura"). Leer el vendedor de un renglon
+  SIEMPRE con `vendedorDeRenglon(it, v)`, nunca con recibidopor a secas; las pantallas de una sola
+  persona usan `parteDeVendedor` (Mis servicios, Mi Vitrina, ranking, Mis comisiones).
+- Nomina: el 5% de cada producto va a quien vendio ESE renglon. Tarifas, porcentajes y
+  `realizadoPor` (quien cubrio) no cambian. Venta vieja sin `vendidoPor` = se lee y paga como antes.
+- Editar: los renglones guardados traen `vendidoAntes` (temporal, no se guarda) y no se exige
+  recordar quien vendio lo viejo; si se cambia uno, `anotarVendedores` conserva el de los demas.
+- Donde se pregunta: Ventas (nueva y editar), Facturas (nueva y editar), Facturar de los portales
+  (nueva y corregir) y "Convertir en venta" de Cotizaciones. Se quito el "Vendido por" / "Atendido
+  por" unico de esas pantallas. La factura del cliente no muestra vendedores.
+- Arreglado de paso: abrir "Editar venta" desde la alerta del Dashboard cargaba la venta sin
+  renglones y al guardar los borraba.
 
 ## PLAN PREVENTIVO ANUAL Y "¿COMO SIGUIO?" (M46, 27 dic 2026, idea de un reel que mando Victor)
 En 2026, 75 de 96 mascotas de veterinaria vinieron UNA sola vez. Dos piezas para que vuelvan:

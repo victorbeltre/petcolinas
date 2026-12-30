@@ -122,6 +122,51 @@ function render(nombre, comp, props, prep, debeContener) {
   if (/undefined|NaN|\[object/.test(h)) mal("sale undefined/NaN en lo impreso");
 })();
 
+// Quien vendio cada renglon (Victor, 30 dic 2026): en una factura mixta el servicio sale
+// solo y cada producto lo pregunta; el 5% va a quien vendio ESE renglon. Lo viejo no cambia.
+(() => {
+  const mal = (m) => errores.push("Vendedor por renglon: " + m);
+  const js = (x) => JSON.stringify(x);
+  const opts = { tarifasGrooming: [{ nombre: "Baño pequeño" }], tarifasVet: [{ nombre: "Consulta" }, { nombre: "Ivermectina" }], inventario: [{ id: 7, nombre: "Collar rojo" }] };
+  const regla = enVM("reglaVendedor");
+  [[{ nombre: "Baño pequeño", area: "grooming" }, { fijo: "Alexander" }], [{ nombre: "Consulta", area: "veterinaria" }, { fijo: "Naylan" }],
+   [{ nombre: "2x Ivermectina" }, { fijo: "Naylan" }], [{ nombre: "Collar rojo", area: "farmacia", prodId: 7 }, { pide: true }],
+   [{ nombre: "Collar rojo", area: "grooming" }, { pide: true }], [{ nombre: "Peine escrito a mano" }, { pide: true }],
+   [{ nombre: "Procedimiento raro", area: "veterinaria" }, { sugerido: "Naylan" }], [{ nombre: "Pro Omega (muestra de regalo)", area: "farmacia" }, {}],
+   [{ nombre: "Envio", area: "farmacia" }, {}], [{ nombre: "Diferencia de pago" }, {}], [{ nombre: "" }, {}]]
+    .forEach(([l, r]) => { if (js(regla(l, opts)) !== js(r)) mal(`"${l.nombre}" (${l.area || "sin area"}) debe dar ${js(r)} y da ${js(regla(l, opts))}`); });
+  const falta = enVM("sinVendedor");
+  if (falta([{ nombre: "Baño pequeño", area: "grooming" }, { nombre: "Collar rojo", area: "farmacia" }, { nombre: "Peine", area: "farmacia", vendidoPor: "Laura" }], opts).length !== 1) mal("solo debe faltar el producto sin vendedor");
+  if (falta([{ nombre: "Collar rojo", area: "farmacia", vendidoAntes: "" }], opts).length) mal("un producto que ya estaba guardado no se exige");
+  // Ventas guardadas: sin nadie anotado manda la venta entera; con renglones anotados, cada uno lo suyo.
+  const de = enVM("vendedorDeRenglon"), vieja = { recibidopor: "Aylein", items: [{ nombre: "Consulta" }, { nombre: "Collar rojo" }] };
+  if (de(vieja.items[1], vieja) !== "Aylein") mal("una venta vieja debe leerse con su vendedor de siempre");
+  const mixta = { recibidopor: "Alexander + Laura", items: [{ nombre: "Baño pequeño", vendidoPor: "Alexander" }, { nombre: "Collar rojo", vendidoPor: "Laura" }, { nombre: "Pro Omega (muestra de regalo)" }] };
+  if (de(mixta.items[1], mixta) !== "Laura" || de(mixta.items[2], mixta) !== "") mal("en una venta mixta cada renglon lleva el suyo y el regalo ninguno");
+  // Editar: sin tocar vendedores la venta queda igual; al cambiar uno, los demas conservan el suyo.
+  const editar = enVM("itemsParaEditar"), anotar = enVM("anotarVendedores");
+  const igual = anotar(editar(vieja), vieja.recibidopor);
+  if (js(igual) !== js({ items: vieja.items, recibidopor: "Aylein" })) mal("editar una venta vieja sin tocar vendedores la cambia: " + js(igual));
+  const uno = anotar(editar(vieja).map((it, i) => (i === 1 ? { ...it, vendidoPor: "Victor" } : it)), vieja.recibidopor);
+  if (uno.recibidopor !== "Aylein + Victor" || uno.items.map((i) => i.vendidoPor).join() !== "Aylein,Victor" || uno.items.some((i) => "vendidoAntes" in i)) mal("cambiar un vendedor movio los demas: " + js(uno));
+  if (js(anotar(editar(mixta), mixta.recibidopor)) !== js({ items: mixta.items, recibidopor: mixta.recibidopor })) mal("editar una venta mixta sin tocar vendedores la cambia");
+  // Nomina: cada producto al suyo, el servicio a quien tiene la tarifa. Cifras inventadas.
+  const tar = [{ empleado_id: "alexander", servicio: "Baño pequeño", comision: 10 }, { empleado_id: "naylan", servicio: "Consulta", comision: 20 }];
+  const inv = [{ id: 1, nombre: "Producto A", costo: 100 }, { id: 2, nombre: "Producto B", costo: 100 }, { id: 3, nombre: "Producto C", costo: 100 }];
+  const venta = { fecha: "2026-10-20", area: "grooming", recibidopor: "Alexander + Naylan + Laura", items: [
+    { nombre: "Baño pequeño", area: "grooming", precio: 500, subtotal: 500, vendidoPor: "Alexander" }, { nombre: "Consulta", area: "veterinaria", precio: 500, subtotal: 500, vendidoPor: "Naylan" },
+    { nombre: "Producto A", area: "farmacia", prodId: 1, precio: 200, subtotal: 200, vendidoPor: "Naylan" }, { nombre: "Producto B", area: "farmacia", prodId: 2, precio: 300, subtotal: 300, vendidoPor: "Alexander" },
+    { nombre: "Producto C", area: "farmacia", prodId: 3, precio: 900, subtotal: 900, vendidoPor: "Laura" }] };
+  const pagar = (v) => { const r = enVM("comisionesNominaPorTarifa")([v], tar, "2026-10-16", "2026-10-31", { inventario: inv, vendedores: [{ id: "alexander", clave: "alexander" }, { id: "naylan", clave: "naylan" }] }).porEmpleado; return ["alexander", "naylan", "laura"].map((k) => (r[k] ? r[k].total : 0)).join(); };
+  if (pagar(venta) !== "20,25,0") mal("comisiones de la factura mixta: esperaba 20,25,0 y da " + pagar(venta));
+  const deUno = { ...venta, recibidopor: "Naylan", items: venta.items.map(({ vendidoPor, ...it }) => it) };
+  if (pagar(deUno) !== "10,75,0") mal("una venta vieja debe pagar igual que antes (10,75,0) y da " + pagar(deUno));
+  // Pantallas de cada quien: solo su parte.
+  const parte = enVM("parteDeVendedor")({ ...venta, total: 2400 }, "Naylan Perez");
+  if (parte.total !== 700 || parte.items.length !== 2) mal("la parte de Naylan debe ser 700 y es " + parte.total);
+  if (enVM("parteDeVendedor")(vieja, "Aylein") !== vieja) mal("una venta de un solo vendedor no se parte");
+})();
+
 const propsFact = { ventas, setVentas() {}, deleteVenta() {}, clientes,
   tarifasGrooming: sandbox.TARIFAS_GROOMING, tarifasVet: sandbox.TARIFAS_VET, inventario: [] };
 
