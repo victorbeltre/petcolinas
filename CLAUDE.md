@@ -178,11 +178,21 @@ direccion a proposito: quien recorte el enlace no cae en la pantalla de entrada 
   Peluqueria de gato: sin tarifa en el software -> "Precio al confirmar". Cada grupo pide escoger o "Ninguno".
   En la ficha: "Servicio: ...", "Productos: ..." y "No le interesa: ...".
   Imagenes: s- y p- son fotos (petcolinas.netlify.app y la tienda en prueba), d- son dibujos hechos aqui.
+- DESCRIPCIONES (Victor, 30 dic, voz: un "?" en cada servicio y producto): `descripciones.mjs`, con la fuente de cada
+  una. De un producto de salud solo se dice lo que esta en su etiqueta o ficha. El deslanado lo dicto Victor.
+- FOTOS (M48, 30 dic, voz: foto de la mascota y del carnet de vacunas): 1 de la mascota y hasta 3 paginas del carnet.
+  La pagina las achica; llegan DESPUES del registro, una por una, a la misma funcion (`foto.mjs` exige un JPEG de
+  verdad y le quita la ubicacion). Van al bucket PRIVADO `mascotas` y a `pc_mascota_fotos` (clienteid = la ficha).
+  Nadie sube con la llave publica ni con sesion: solo la funcion. Se ven en la ficha del CRM, en Evolucion y en
+  Inscripciones (`FotosDelCliente`). "Quitar" las oculta, no borra. Al unir fichas a mano, pasar tambien sus fotos.
+  Tope 150 fotos al dia (el plan gratis de Supabase trae 1 GB).
 - Topes: 20 envios por hora por conexion, 5 al dia por telefono, 150 al dia en total.
 - `validar.mjs` quita < > | y las marcas "Guardado en CRM"/"Notificacion archivada": un cliente que las
   escribiera esconderia su registro o meteria HTML en el panel. No aflojarlo.
 HERMANOS: `mapaHermanos`/`hermanosDe` = fichas con el mismo telefono (10 digitos). Se calcula, no se
 guarda; sale en la ficha, la lista de Clientes, la vista del propietario e Inscripciones.
+PENDIENTE: "Fotos de la mascota" del formulario de editar del CRM (`fotosMascota`) NO se guarda: pc_clientes no tiene
+esa columna y la foto se pierde al recargar. Decirle a Victor si se pasa al bucket `mascotas`.
 FICHAS QUE SE DUPLICABAN AL EDITAR: el CRM creia "virtual" toda ficha con id >= 90000 (todas las del
 formulario): al ponerle el dueño creaba otra. Ahora manda la marca `_deVenta`. La fusion de repetidas
 sigue usando el id (pendiente: hoy no borra ni pasa datos de las del formulario).

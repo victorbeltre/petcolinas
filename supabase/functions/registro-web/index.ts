@@ -10,10 +10,14 @@
  *     que ve cualquiera en el local). Nunca costos, cantidades ni medicamentos de receta.
  *   - `validar.mjs` acepta solo lo que esta en las listas y limpia el resto.
  *   - Topes por conexion, por telefono y por dia (en la base, `pc_registro_web_guardar`).
+ *   - Fotos (la mascota y su carnet): llegan DESPUES del registro, una por una, y solo para el
+ *     envio recien guardado. `foto.mjs` exige un JPEG de verdad y le quita los datos ocultos.
+ *     Van a un bucket privado que solo abre el personal.
  *   - Campo trampa y tiempo minimo contra robots.
  * Desplegar SIN verificacion de JWT (los clientes no tienen sesion).
  */
 import { catalogoPublico } from "./catalogo.mjs";
+import { limpiarJpeg, MAX_FOTO } from "./foto.mjs";
 import { ErrorRegistro, prepararRegistro } from "./validar.mjs";
 
 const URL_BASE = Deno.env.get("SUPABASE_URL")!;
@@ -42,6 +46,34 @@ async function verCatalogo() {
   return catalogo.datos;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** true = guardada (o ya estaba). No dice a que ficha fue ni por que no entro. */
+async function guardarFoto(req: Request): Promise<boolean> {
+  const q = new URL(req.url).searchParams, envio = q.get("envio") ?? "", foto = q.get("foto") ?? "";
+  const mascota = q.get("mascota") ?? "", tipo = q.get("tipo") ?? "";
+  if (!UUID.test(envio) || !UUID.test(foto) || !/^\d$/.test(mascota) || !["mascota", "carnet"].includes(tipo)) return false;
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_FOTO) return false;
+  const limpia = limpiarJpeg(new Uint8Array(await req.arrayBuffer()));
+  if (!limpia) return false;
+  const r = await rpc("pc_registro_web_foto", { p_envio: envio, p_foto: foto, p_mascota: Number(mascota), p_tipo: tipo });
+  if (!r.ok) throw new Error("foto: la base respondio " + r.status);
+  const lugar = await r.json();
+  if (!lugar?.ok) return false;
+  if (lugar.repetida) return true;
+  let guardada = false;
+  try {
+    const s = await fetch(URL_BASE + "/storage/v1/object/mascotas/" + lugar.path, {
+      method: "POST", headers: { apikey: LLAVE, Authorization: "Bearer " + LLAVE, "Content-Type": "image/jpeg", "x-upsert": "true" }, body: limpia });
+    guardada = s.ok;
+    if (!s.ok) console.error("[registro-web] foto: el almacen respondio", s.status);
+  } finally {
+    const l = await rpc("pc_registro_web_foto_lista", { p_foto: foto, p_guardada: guardada });
+    if (!l.ok) guardada = false;
+  }
+  return guardada;
+}
+
 Deno.serve(async (req: Request) => {
   const origen = req.headers.get("origin") ?? "";
   const permitido = ORIGENES.includes(origen);
@@ -59,6 +91,11 @@ Deno.serve(async (req: Request) => {
   }
   if (req.method !== "POST") return json({ error: "No permitido." }, 405);
 
+  if ((req.headers.get("content-type") ?? "").startsWith("image/")) {
+    try { return await guardarFoto(req) ? json({ ok: true }) : json({ error: "Esa foto no se pudo guardar." }, 422); }
+    catch (err) { console.error("[registro-web]", (err as Error)?.message); return json({ error: "Esa foto no se pudo guardar." }, 500); }
+  }
+
   try {
     const texto = await req.text();
     if (texto.length > MAX_BYTES) return json({ error: GENERICO }, 413);
@@ -68,7 +105,7 @@ Deno.serve(async (req: Request) => {
     // falso) por si algun dia un autocompletado lo llena: ese cliente sabra que no entro.
     if (e?.referencia || !(Number(e?.ms) >= 4000)) return json({ error: GENERICO }, 400);
     const envio = String(e?.envio ?? "");
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(envio)) return json({ error: GENERICO }, 400);
+    if (!UUID.test(envio)) return json({ error: GENERICO }, 400);
 
     const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" });
     const { telefono, fichas } = prepararRegistro(e, hoy);

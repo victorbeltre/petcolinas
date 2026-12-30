@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#0b2a43">
 <!-- Pagina PUBLICA. No lleva llaves, ni datos de clientes, ni enlaces al panel. Solo puede
      hablar con la funcion registro-web (connect-src). Ver supabase/functions/registro-web. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src https://ulrzzddovkioxeaarnjk.supabase.co; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src https://ulrzzddovkioxeaarnjk.supabase.co; form-action 'none'; base-uri 'none'">
 <link rel="icon" href="logo.png">
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
@@ -68,6 +68,27 @@ textarea{min-height:84px;resize:vertical}
 .item b{display:block;margin-top:auto;padding:5px 11px 11px;font-weight:800;font-size:16px;color:#08687a}
 .item[aria-pressed=true]{border-color:var(--mar);box-shadow:0 0 0 2px var(--mar)}
 .item[aria-pressed=true]::after{content:"\2713";position:absolute;top:8px;right:8px;width:30px;height:30px;border-radius:50%;background:var(--mar);color:#fff;font-weight:800;text-align:center;line-height:30px}
+.caja{position:relative;display:flex}
+.caja .item{flex:1}
+.duda{position:absolute;top:0;left:0;width:48px;height:48px;border:0;background:none;padding:0;cursor:pointer}
+.duda i{display:block;width:28px;height:28px;margin:8px auto auto 8px;border-radius:50%;background:#fff;border:1.5px solid #08687a;color:#08687a;font-style:normal;font-weight:800;font-size:17px;line-height:25px;text-align:center}
+dialog{border:0;border-radius:20px;padding:0;width:min(400px,calc(100vw - 28px));color:var(--tinta);box-shadow:0 18px 60px #0b2a4359}
+dialog::backdrop{background:#0b2a4399}
+.que{padding:20px}
+.que img{display:block;width:100%;height:170px;object-fit:contain;margin-bottom:14px;border-radius:12px}
+.que p{margin-top:8px}
+.que .pie{margin-top:18px}
+.que b{color:#08687a;font-size:18px}
+.fotos{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch}
+.fotos div{position:relative}
+.fotos img,.mini img{display:block;width:104px;height:104px;object-fit:cover;border-radius:14px;border:1.5px solid var(--linea)}
+.fotos div button{position:absolute;top:-8px;right:-8px;width:44px;height:44px;border:0;background:none;padding:0;cursor:pointer}
+.fotos div i{display:block;margin:8px 8px auto auto;width:28px;height:28px;border-radius:50%;background:var(--rojo);color:#fff;font-style:normal;font-weight:800;line-height:27px;text-align:center}
+.subir{position:relative;display:flex;align-items:center;justify-content:center;flex:1;min-width:150px;min-height:56px;border:2px dashed var(--agua);border-radius:14px;padding:12px 16px;background:#fff;color:#08687a;font-weight:800;text-align:center;cursor:pointer}
+.subir input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.subir:focus-within{outline:3px solid var(--agua);outline-offset:2px}
+.mini{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.mini img{width:56px;height:56px;border-radius:10px}
 .ninguno{display:block;width:100%;margin-top:10px;text-align:center;min-height:50px}
 details{border:1.5px solid var(--linea);border-radius:14px;background:#fff;margin-bottom:8px}
 summary{min-height:52px;padding:13px 14px;font-weight:800;cursor:pointer}
@@ -159,8 +180,8 @@ const nuevo = () => { const m = mascotaNueva(); return { paso: 1, dueno: { nombr
 // quedar a la vista lo que escribió el cliente anterior.
 let S = nuevo();
 try { const g = JSON.parse(sessionStorage.getItem("registro2") || "null"); if (g && Date.now() - g.t < 18e5) S = g.S; } catch (e) {}
-const guardar = () => { try { sessionStorage.setItem("registro2", JSON.stringify({ t: Date.now(), S })); } catch (e) {} };
-let errores = {}, enviando = false, falloEnvio = "";
+const guardar = () => { try { if (S.paso === 4) sessionStorage.removeItem("registro2"); else sessionStorage.setItem("registro2", JSON.stringify({ t: Date.now(), S })); } catch (e) {} };
+let errores = {}, enviando = false, falloEnvio = "", avance = "";
 
 // Todo se arma con nodos y textContent: lo que escribe el cliente nunca se vuelve HTML.
 function E(tag, props, ...hijos) {
@@ -244,9 +265,52 @@ const contesto = (m, g) => m.ninguno.includes(g) || (g === "productos" ? m.produ
 
 function tarjeta(m, g, clave, x, precio) {
   const lista = g === "productos" ? "productos" : "servicios";
-  return E("button", { type: "button", cls: "item", "data-l": lista, "data-k": clave, "aria-pressed": String(m[lista].includes(clave)),
-    onclick: () => { m[lista] = m[lista].includes(clave) ? m[lista].filter((y) => y !== clave) : [...m[lista], clave]; if (contesto({ ...m, ninguno: [] }, g)) m.ninguno = m.ninguno.filter((y) => y !== g); marcar(m, g); } },
-    E("img", { src: "img/" + x.i, alt: "", loading: "lazy", width: 240, height: 180, cls: x.i.startsWith("p-") ? "foto" : null }), E("span", {}, x.n), notaDe(x, m) && E("small", {}, notaDe(x, m)), precio && E("b", {}, precio));
+  const tocar = () => { m[lista] = m[lista].includes(clave) ? m[lista].filter((y) => y !== clave) : [...m[lista], clave]; if (contesto({ ...m, ninguno: [] }, g)) m.ninguno = m.ninguno.filter((y) => y !== g); marcar(m, g); };
+  return E("div", { cls: "caja" }, E("button", { type: "button", cls: "item", "data-l": lista, "data-k": clave, "aria-pressed": String(m[lista].includes(clave)), onclick: tocar },
+    E("img", { src: "img/" + x.i, alt: "", loading: "lazy", width: 240, height: 180, cls: x.i.startsWith("p-") ? "foto" : null }), E("span", {}, x.n), notaDe(x, m) && E("small", {}, notaDe(x, m)), precio && E("b", {}, precio)),
+    x.d && E("button", { type: "button", cls: "duda", "aria-label": "Qué es " + x.n, onclick: () => explicar(x, precio, () => m[lista].includes(clave), tocar) }, E("i", { "aria-hidden": "true" }, "?")));
+}
+// El "?" de cada tarjeta: qué es, cuánto cuesta y un botón para elegirlo ahí mismo.
+function explicar(x, precio, elegido, tocar) {
+  const cerrar = () => { if (v.close) v.close(); v.remove(); };
+  const v = E("dialog", { "aria-label": x.n, onclick: (e) => { if (e.target === v) cerrar(); }, onclose: () => v.remove() }, E("div", { cls: "que" },
+    E("img", { src: "img/" + x.i, alt: "" }), E("h3", {}, x.n), precio && E("b", {}, precio), E("p", {}, x.d),
+    E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", onclick: () => { tocar(); cerrar(); } }, elegido() ? "Quitarlo" : "Me interesa"), E("button", { type: "button", cls: "enlace", onclick: cerrar }, "Cerrar"))));
+  document.body.append(v); if (v.showModal) v.showModal(); else v.setAttribute("open", "");
+}
+// ── Fotos ── Solo en la memoria de la página: no van al borrador. Antes de salir del teléfono se
+// achican, y al volver a dibujarlas se les va lo que traen escondido (el lugar donde se tomaron).
+const FOTOS = new Map(), TOPE = { mascota: 1, carnet: 3 };
+const fotosDe = (m, tipo) => (FOTOS.get(m.id) || []).filter((f) => !tipo || f.tipo === tipo);
+const lienzo = (img, lado) => { const e = Math.min(1, lado / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(img.naturalWidth * e)); c.height = Math.max(1, Math.round(img.naturalHeight * e));
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height); return c; };
+async function achicar(archivo, tipo) {
+  const u = URL.createObjectURL(archivo), img = new Image();
+  try {
+    await new Promise((ok, mal) => { img.onload = ok; img.onerror = mal; img.src = u; });
+    if (Math.min(img.naturalWidth, img.naturalHeight) < 40) throw new Error("muy pequeña");
+    for (const [lado, calidad] of tipo === "carnet" ? [[1800, .82], [1600, .7], [1200, .6]] : [[1200, .8], [1000, .65]]) {
+      const b = await new Promise((r) => lienzo(img, lado).toBlob(r, "image/jpeg", calidad));
+      if (b && b.type === "image/jpeg" && b.size < 1400000) return { id: uuid(), tipo, blob: b, mini: lienzo(img, 260).toDataURL("image/jpeg", .7) };
+    }
+    throw new Error("muy grande");
+  } finally { URL.revokeObjectURL(u); }
+}
+function selectorFotos(m, tipo) {
+  const id = "foto-" + tipo + "-" + m.id, l = fotosDe(m, tipo), que = tipo === "mascota" ? "Foto de la mascota" : "Página del carnet";
+  const otra = () => { const v = $("c-" + id); if (v) v.replaceWith(selectorFotos(m, tipo)); };
+  const elegir = async (e) => {
+    const f = [...e.target.files].slice(0, TOPE[tipo] - l.length); if (!f.length) return;
+    e.target.disabled = true; e.target.parentNode.firstChild.textContent = "Preparando la foto…"; delete errores[id];
+    for (const a of f) if (fotosDe(m, tipo).length < TOPE[tipo]) try { const n = await achicar(a, tipo); FOTOS.set(m.id, [...fotosDe(m), n]); } catch (x) { errores[id] = "Esa foto no se pudo abrir. Prueba con otra, o tómala de nuevo."; }
+    otra();
+  };
+  return campo(id, tipo === "mascota" ? "Foto de " + (m.nombre.trim() || "tu mascota") : "Foto del carnet de vacunas", E("div", { cls: "fotos" },
+    l.map((f, i) => E("div", {}, E("img", { src: f.mini, alt: que + (l.length > 1 ? " " + (i + 1) : "") }), E("button", { type: "button", "aria-label": "Quitar: " + que.toLowerCase() + (l.length > 1 ? " " + (i + 1) : ""), onclick: () => { FOTOS.set(m.id, fotosDe(m).filter((y) => y !== f)); otra(); } }, E("i", { "aria-hidden": "true" }, "×")))),
+    l.length < TOPE[tipo] && E("label", { cls: "subir" }, tipo === "mascota" ? "Tomar o elegir foto" : l.length ? "Agregar otra página" : "Tomar o elegir foto del carnet",
+      E("input", { type: "file", id, accept: "image/jpeg,image/png,image/webp", multiple: tipo === "carnet", onchange: elegir }))),
+    { grupo: true, opcional: true, ayuda: tipo === "mascota" ? "Es para su ficha. Solo la ve el equipo de PetColinas." : "Que se lean las vacunas y las fechas. Puedes poner hasta 3 páginas." });
 }
 // Marca lo tocado sin volver a dibujar la página: las fotos no parpadean ni se mueve la pantalla.
 function marcar(m, g) {
@@ -295,6 +359,7 @@ function formMascota(m, i) {
   return E("section", { cls: "mascota", id: m.id, "aria-label": "Mascota " + (i + 1) },
     E("h3", {}, S.mascotas.length > 1 ? "Mascota " + (i + 1) : "Tu mascota"),
     campo(k("nombre"), "Nombre", texto(k("nombre"), m, "nombre", { max: 40, mayus: "words" })),
+    selectorFotos(m, "mascota"),
     campo(k("especie"), "¿Qué animal es?", opciones(k("especie"), m, "especie", ["Perro", "Gato", "Conejo", ["Otro", "Otro animal"]], { al: () => { m.raza = ""; } }), { grupo: true }),
     m.especie && (m.especie === "Otro" ? campo(k("raza"), "¿Cuál?", texto(k("raza"), m, "raza", { max: 60 })) : campo(k("raza"), "Raza", selectorRaza(m))),
     m.especie === "Perro" && campo(k("tamano"), "Tamaño", opciones(k("tamano"), m, "tamano", TAMANOS, { tres: true }), { grupo: true }),
@@ -307,6 +372,7 @@ function formMascota(m, i) {
       m.edad.modo === "fecha" && E("div", { style: "margin-top:8px" }, texto(k("edadf"), m.edad, "fecha", { tipo: "date", tope: hoy() }))), { grupo: true }),
     campo(k("esterilizado"), m.sexo === "Hembra" ? "¿Está esterilizada?" : m.sexo === "Macho" ? "¿Está castrado?" : "¿Está castrado o esterilizada?", opciones(k("esterilizado"), m, "esterilizado", [["si", "Sí"], ["no", "No"], ["nose", "No sé"]], { quitable: true }), { grupo: true, opcional: true }),
     campo(k("vacunas"), "¿Tiene las vacunas al día?", opciones(k("vacunas"), m, "vacunas", VACUNAS, { quitable: true }), { grupo: true, opcional: true }),
+    selectorFotos(m, "carnet"),
     bloqueQue(m),
     campo(k("salud"), "¿Tiene alergias, alguna condición o toma medicamentos?", E("div", {}, opciones(k("salud"), m, "salud", [["no", "No"], ["si", "Sí"]], { al: (v) => { if (v === "no") m.alergias = m.condiciones = m.medicamentos = ""; } }),
       m.salud === "si" && [["alergias", "Alergias"], ["condiciones", "Condiciones de salud"], ["medicamentos", "Medicamentos que toma"]].map(([c, t]) => campo(k(c), t, texto(k(c), m, c, { max: 200 }), { opcional: true }))), { grupo: true }),
@@ -317,7 +383,7 @@ function formMascota(m, i) {
       : E("p", { style: "margin-top:14px" }, E("button", { type: "button", cls: "enlace", id: k("mas"), onclick: () => { m.mas = true; pintar("c-" + k("conducta")); } }, "Agregar carácter, color u observaciones")),
     S.mascotas.length > 1 && E("button", { type: "button", cls: "enlace quitar", onclick: () => quitar(m) }, "Quitar a " + quien));
 }
-function quitar(m) { S.mascotas = S.mascotas.filter((x) => x !== m); if (S.abierta === m.id) S.abierta = S.mascotas.length === 1 ? S.mascotas[0].id : ""; pintar(); }
+function quitar(m) { FOTOS.delete(m.id); S.mascotas = S.mascotas.filter((x) => x !== m); if (S.abierta === m.id) S.abierta = S.mascotas.length === 1 ? S.mascotas[0].id : ""; pintar(); }
 function abrir(m) { const a = S.mascotas.find((x) => x.id === S.abierta); if (a && a !== m && !revisarMascota(a)) return pintarError(); errores = {}; S.abierta = m.id; pintar(m.id); }
 function paso2() {
   return [E("h2", {}, S.mascotas.length > 1 ? "Tus " + S.mascotas.length + " mascotas" : "Tus mascotas"),
@@ -333,6 +399,7 @@ function paso3() {
   return [E("h2", {}, "Revisa y envía"),
     E("div", { cls: "resumen", style: "margin-top:16px" }, E("h3", {}, d.nombre), E("p", {}, d.telefono), E("button", { type: "button", cls: "enlace", onclick: () => ir(1) }, "Corregir mis datos")),
     S.mascotas.map((m) => E("div", { cls: "resumen" }, E("h3", {}, m.nombre), E("p", {}, m.especie === "Otro" ? m.raza : [m.especie, m.raza].filter(Boolean).join(", ")),
+      fotosDe(m).length && E("div", { cls: "mini" }, fotosDe(m).map((f) => E("img", { src: f.mini, alt: f.tipo === "carnet" ? "Carnet de vacunas" : "Foto de " + m.nombre }))),
       pedido(m).length ? E("ul", { cls: "pide" }, pedido(m).map(([n, p]) => E("li", {}, E("span", {}, n), E("b", {}, p)))) : E("p", {}, "Sin servicios ni productos por ahora."),
       E("button", { type: "button", cls: "enlace", onclick: () => { S.abierta = m.id; ir(2, m.id); } }, "Corregir los datos de " + m.nombre))),
     conPrecios && S.mascotas.some((m) => pedido(m).length) && E("p", { cls: "ayuda", style: "margin:0" }, "Son los precios de hoy. Te los confirmamos al agendar."),
@@ -342,7 +409,7 @@ function paso3() {
       errores.acepta && E("p", { cls: "error", role: "alert" }, errores.acepta)),
     E("div", { cls: "trampa", "aria-hidden": "true" }, E("input", { type: "text", id: "referencia", name: "ref_interna_x", tabindex: "-1", autocomplete: "off" })),
     falloEnvio && E("div", { cls: "aviso", role: "alert" }, falloEnvio),
-    E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "enviar", disabled: enviando, onclick: enviar }, enviando ? "Enviando…" : "Enviar registro"),
+    E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "enviar", disabled: enviando, onclick: enviar }, enviando ? avance || "Enviando…" : "Enviar registro"),
       falloEnvio && E("a", { cls: "boton wa", href: enlaceWA() }, "Escribir por WhatsApp"),
       E("button", { type: "button", cls: "enlace", onclick: () => ir(2) }, "Volver a mis mascotas"))];
 }
@@ -352,9 +419,11 @@ function enlaceWA() {
     (quiere.length ? "\nMe interesa:\n" + quiere.join("\n") : "") + "\n¿Cuándo puedo ir?");
 }
 function final() {
-  const n = S.mascotas.map((m) => m.nombre.trim());
+  const n = S.mascotas.map((m) => m.nombre.trim()), faltan = S.mascotas.reduce((t, m) => t + fotosDe(m).length, 0);
   return [E("div", { cls: "listo" }, E("h2", {}, "Gracias, " + S.dueno.nombre.trim().split(/\s+/)[0]), E("p", {}, "Recibimos el registro de " + lista(n) + ". En breve el equipo de PetColinas te contactará para confirmar tu cita."),
-    E("a", { cls: "boton wa", href: enlaceWA() }, "Pedir mi cita por WhatsApp"), E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); try { sessionStorage.removeItem("registro2"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
+    faltan > 0 && E("div", { cls: "aviso", role: "alert", id: "faltan" }, "Tu registro llegó completo, pero " + (faltan === 1 ? "una foto no se pudo subir." : faltan + " fotos no se pudieron subir.") + " Puedes intentarlo otra vez o traer el carnet el día de tu visita.",
+      E("p", { style: "margin:12px 0 0;max-width:none" }, E("button", { type: "button", cls: "boton", disabled: enviando, onclick: async () => { enviando = true; pintar(); await subirFotos(); enviando = false; pintar(); } }, enviando ? avance || "Enviando…" : "Intentar otra vez"))),
+    E("a", { cls: "boton wa", href: enlaceWA() }, "Pedir mi cita por WhatsApp"), E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); FOTOS.clear(); try { sessionStorage.removeItem("registro2"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
 }
 
 function hoy() { return new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" }); }
@@ -407,6 +476,20 @@ async function mandar(datos) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.ok) throw new Error(j.error || "");
 }
+async function mandarFoto(f, i) {
+  const corte = new AbortController(), reloj = setTimeout(() => corte.abort(), 45000);
+  const r = await fetch(FUNCION + "?envio=" + S.envio + "&foto=" + f.id + "&mascota=" + i + "&tipo=" + f.tipo, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: f.blob, credentials: "omit", signal: corte.signal }).finally(() => clearTimeout(reloj));
+  if (!r.ok) throw new Error("foto");
+}
+// El registro ya entró: si una foto falla no se pierde nada, y se puede reintentar.
+async function subirFotos() {
+  const cola = S.mascotas.flatMap((m, i) => fotosDe(m).map((f) => ({ f, i, m })));
+  for (const [j, { f, i, m }] of cola.entries()) {
+    avance = "Enviando foto " + (j + 1) + " de " + cola.length + "…"; pintar();
+    for (let n = 0; n < 2; n++) try { await (window.PC_PRUEBA ? null : mandarFoto(f, i)); FOTOS.set(m.id, fotosDe(m).filter((x) => x !== f)); break; } catch (e) {}
+  }
+  avance = "";
+}
 async function enviar() {
   if (enviando) return;
   errores = {};
@@ -414,7 +497,7 @@ async function enviar() {
   if (!S.acepta) errores.acepta = "Marca la casilla para poder enviarlo.";
   if (Object.keys(errores).length) return pintarError();
   const datos = cuerpo(); enviando = true; falloEnvio = ""; pintar();
-  try { await (window.PC_PRUEBA ? window.PC_PRUEBA(datos) : mandar(datos)); S.paso = 4; }
+  try { await (window.PC_PRUEBA ? window.PC_PRUEBA(datos) : mandar(datos)); await subirFotos(); S.paso = 4; }
   catch (e) { falloEnvio = (e && e.name === "Error" && e.message) || "No se pudo enviar. Revisa tu conexión y toca Enviar otra vez: no se pierde lo que escribiste."; }
   enviando = false; pintar(); if (S.paso === 4) { try { sessionStorage.removeItem("registro2"); } catch (e) {} scrollTo({ top: Math.max(0, app.offsetTop - 8) }); }
 }

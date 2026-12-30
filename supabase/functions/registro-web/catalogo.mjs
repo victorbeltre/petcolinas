@@ -9,6 +9,8 @@
 // Un producto nuevo del inventario NO aparece solo: hay que ponerlo en PRODUCTOS. Es a
 // proposito: asi un medicamento de receta nunca llega a la pagina por accidente.
 
+import { DESCRIPCIONES } from "./descripciones.mjs";
+
 export const GRUPOS = { peluqueria: "Baño y peluquería", veterinaria: "Veterinaria", productos: "Farmacia y tienda" };
 
 // t = tarifa(s) de pc_tarifas. Un texto: precio unico. Una lista: "desde" la mas barata.
@@ -21,7 +23,7 @@ export const SERVICIOS = [
   { n: "Corte higiénico", g: "peluqueria", i: "s-higienico.jpg", para: ["Perro", "Gato"], t: V("g5", null) },
   { n: "Uñas y pulido", g: "peluqueria", i: "d-unas.svg", t: V("g15", null) },
   { n: "Desenrede", g: "peluqueria", i: "d-desenrede.svg", para: ["Perro", "Gato"], t: V(["g11", "g1793998264114"], null) },
-  { n: "Deslanado", g: "peluqueria", i: "d-deslanado.svg", para: ["Perro", "Gato"], t: V("g1786216978895", null) },
+  { n: "Deslanado", g: "peluqueria", i: "d-deslanado.svg", para: ["Perro", "Gato"], t: V("g1786216978895", null), nota: "Para salvar el pelaje" },
   { n: "Baño medicado", g: "peluqueria", i: "d-medicado.svg", para: ["Perro", "Gato"], t: V("g7", null) },
   { n: "Consulta veterinaria", g: "veterinaria", i: "s-consulta.jpg", t: V("v1") },
   { n: "Vacunas", g: "veterinaria", i: "s-vacunas.jpg", para: ["Perro", "Gato"], t: V(["v3", "v18", "v4", "v5", "v6"], ["v8", "v9", "v4"]), nota: "Precio de cada una" },
@@ -61,7 +63,7 @@ export const PRODUCTOS = [
   { id: "shedx", n: "Shed-X suplemento", s: "salud", i: "p-shedx.jpg", para: P, nota: "Para la caída del pelo", v: [["MED-00125", "8 oz"], ["MED-00027", "16 oz"]] },
   { id: "petcalm", n: "Pet Calm", s: "salud", i: "p-petcalm.jpg", para: P, nota: "Calmante, 60 masticables", v: [["MED-00130", ""]] },
   { id: "epiotic", n: "Epiotic", s: "salud", i: "p-epiotic.jpg", para: PG, nota: "Limpieza de oídos, 100 ml", v: [["MED-00033", ""]] },
-  { id: "fitovete", n: "Fitovete", s: "salud", i: "p-fitovete.jpg", para: PG, nota: "Para la piel, 15 g", v: [["MED-00042", "crema"], ["MED-00041", "gel"]] },
+  { id: "fitovete", n: "Fitovete", s: "salud", i: "p-fitovete.jpg", para: PG, nota: "Para heridas, 15 g", v: [["MED-00042", "crema"], ["MED-00041", "gel"]] },
   { id: "calox", n: "Crema cicatrizante Calox", s: "salud", i: "p-calox-crema.jpg", para: PG, nota: "15 g", v: [["MED-00069", ""]] },
   { id: "ciclorac", n: "Ciclorac", s: "salud", i: "p-ciclorac.jpg", para: PG, nota: "Piel y heridas, 120 ml", v: [["MED-00025", ""]] },
 
@@ -118,9 +120,9 @@ function precioDe(t, tarifas) {
 export function catalogoPublico(precios) {
   const T = precios?.tarifas ?? {}, I = precios?.productos ?? {};
   return {
-    servicios: SERVICIOS.map((s) => ({ n: s.n, g: s.g, i: s.i, para: s.para, nota: s.nota, perro: precioDe(s.t.perro, T), gato: precioDe(s.t.gato, T) })),
+    servicios: SERVICIOS.map((s) => ({ n: s.n, g: s.g, i: s.i, para: s.para, nota: s.nota, d: DESCRIPCIONES[s.n], perro: precioDe(s.t.perro, T), gato: precioDe(s.t.gato, T) })),
     secciones: SECCIONES,
-    productos: PRODUCTOS.map((x) => ({ id: x.id, n: x.n, s: x.s, i: x.i, para: x.para, tam: x.tam, nota: x.nota,
+    productos: PRODUCTOS.map((x) => ({ id: x.id, n: x.n, s: x.s, i: x.i, para: x.para, tam: x.tam, nota: x.nota, d: DESCRIPCIONES[x.id],
       v: x.v.map(([c, e, a, b]) => ({ p: monto(I[c]), e: e || undefined, a, b })).filter((y) => y.p) })).filter((x) => x.v.length),
   };
 }

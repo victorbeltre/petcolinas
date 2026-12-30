@@ -26,6 +26,20 @@ try { new Function(script); } catch (e) { fallo("SINTAXIS de registro/index.html
 
   // Catálogo: cada cosa con su imagen, sin repetidos, y los precios tal cual salen del software.
   for (const x of [...K.SERVICIOS, ...K.PRODUCTOS]) if (!fs.existsSync("registro/img/" + x.i)) fallo("falta la imagen " + x.i);
+  // Cada uno con su descripción del "?", y lo que dictó Víctor del deslanado.
+  const { DESCRIPCIONES: D } = await import(pathToFileURL(path.resolve("supabase/functions/registro-web/descripciones.mjs")));
+  const todos = [...K.SERVICIOS.map((x) => x.n), ...K.PRODUCTOS.map((x) => x.id)];
+  for (const x of todos) if (!(D[x] && D[x].length >= 15 && D[x].length <= 240 && /\.$/.test(D[x]))) fallo("falta la descripción de " + x + " (o es muy larga)");
+  for (const x of Object.keys(D)) if (!todos.includes(x)) fallo("sobra la descripción de " + x);
+  if (!/salvar el pelaje.*recortarlo muy bajito/.test(D["Deslanado"])) fallo("el deslanado debe decir que es para salvar el pelaje y no recortarlo muy bajito");
+  if (!/Nunca se pone en gatos/.test(D["adams-spot"]) || !/convulsiones/.test(D.nexgard) || !/convulsiones/.test(D.ferox)) fallo("faltan advertencias de la etiqueta");
+  // Las fotos: solo un JPEG de verdad, sin datos ocultos ni cola.
+  const F = await import(pathToFileURL(path.resolve("supabase/functions/registro-web/foto.mjs")));
+  const seg = (m, ...d) => [0xff, m, (d.length + 2) >> 8, (d.length + 2) & 255, ...d], txt = (t) => [...Buffer.from(t)];
+  const cuerpoJ = [...seg(0xc0, 8, 0, 200, 0, 200, 1, 1, 17, 0), ...seg(0xda, 1, 1, 0, 0, 63, 0), ...Array(300).fill(7), 0xff, 0x00, 5, 0xff, 0xd9];
+  const limpio = F.limpiarJpeg(Uint8Array.from([0xff, 0xd8, ...seg(0xe1, ...txt("Exif GPS-CASA")), ...seg(0xfe, ...txt("NOTA")), ...cuerpoJ, ...txt("<script>COLA")]));
+  igual(limpio && [...limpio], [0xff, 0xd8, ...cuerpoJ], "la foto sale igual, sin ubicación ni cola");
+  if (F.limpiarJpeg(Uint8Array.from(txt("<svg onload=alert(1)>".repeat(40)))) || F.limpiarJpeg(Uint8Array.from([0xff, 0xd8, ...cuerpoJ.slice(0, -2)])) || F.limpiarJpeg(new Uint8Array(F.MAX_FOTO + 1))) fallo("aceptó algo que no es una foto");
   if (new Set(K.PRODUCTOS.map((x) => x.id)).size !== K.PRODUCTOS.length) fallo("hay dos productos con el mismo id");
   const cat = K.catalogoPublico({ tarifas: { g2: 800, g3: "950", g4: 1150, g6: 750, v3: 1200, v4: 1500, v8: 1300, v1: 0 }, productos: { "MED-00019": 1770, "MED-00021": 1990, "MED-00045": 80, "ALI-00064": 1620 } });
   const sv = (n) => cat.servicios.find((x) => x.n === n);

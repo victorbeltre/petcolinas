@@ -20,7 +20,8 @@ create table if not exists public.pc_registro_web (
   ip_hash     text not null,          -- huella, no la IP
   tel_hash    text not null,          -- huella, no el telefono
   nuevas      numeric[] not null default '{}',   -- ids de fichas creadas
-  existentes  numeric[] not null default '{}'    -- ids de fichas que ya estaban
+  existentes  numeric[] not null default '{}',   -- ids de fichas que ya estaban
+  fichas      numeric[] not null default '{}'    -- la ficha de cada mascota, en el orden del envio (para sus fotos, M48)
 );
 alter table public.pc_registro_web enable row level security;   -- sin politicas: invisible por la API
 revoke all on public.pc_registro_web from anon, authenticated;
@@ -38,7 +39,7 @@ create or replace function public.pc_registro_web_guardar(
 returns jsonb language plpgsql set search_path = '' as $$
 declare
   v_m jsonb; v_tel text; v_id numeric; v_prev public.pc_clientes%rowtype;
-  v_nuevas numeric[] := '{}'; v_exist numeric[] := '{}';
+  v_nuevas numeric[] := '{}'; v_exist numeric[] := '{}'; v_fichas numeric[] := '{}';
   v_corto text; v_largo text; v_dueno text[];
   v_hoy text := to_char(now() at time zone 'America/Santo_Domingo', 'YYYY-MM-DD');
 begin
@@ -102,7 +103,7 @@ begin
         notas = concat_ws(' | ', nullif(trim(coalesce(c.notas, '')), ''),
                           'Formulario web ' || v_hoy || ': ' || coalesce(nullif(v_m->>'resumen', ''), 'sin cambios'))
       where c.id = v_prev.id;
-      v_exist := v_exist || v_prev.id;
+      v_exist := v_exist || v_prev.id; v_fichas := v_fichas || v_prev.id;
       insert into public.pc_avisos (tipo, titulo, detalle, entidad, entidad_id, autor)
       values ('cliente', coalesce(v_prev.nombremascota, v_m->>'nombre_corto') || ' volvió a llenar el formulario web',
         coalesce(nullif(v_m->>'resumen', ''), 'Sin datos nuevos') || '. Ya tenía ficha: se llenó solo lo que estaba vacío y no se cambió nada de lo que ya tenía.',
@@ -119,12 +120,12 @@ begin
         v_m->>'color', v_m->>'tamano', coalesce((v_m->>'esterilizado')::boolean, false), v_m->>'nombrepropietario',
         v_m->>'telefono', v_m->>'email', v_m->>'direccion', v_m->>'alergias', v_m->>'medicamentos',
         v_m->>'condiciones', v_m->>'veterinarioexterno', v_m->>'notas', v_hoy);
-      v_nuevas := v_nuevas || v_id;
+      v_nuevas := v_nuevas || v_id; v_fichas := v_fichas || v_id;
     end if;
   end loop;
 
-  insert into public.pc_registro_web (envio_id, ip_hash, tel_hash, nuevas, existentes)
-  values (p_envio, p_ip, p_tel, v_nuevas, v_exist);
+  insert into public.pc_registro_web (envio_id, ip_hash, tel_hash, nuevas, existentes, fichas)
+  values (p_envio, p_ip, p_tel, v_nuevas, v_exist, v_fichas);
   return jsonb_build_object('ok', true, 'nuevas', cardinality(v_nuevas), 'existentes', cardinality(v_exist));
 end $$;
 

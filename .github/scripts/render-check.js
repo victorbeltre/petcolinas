@@ -1176,8 +1176,26 @@ async function pruebaStock() {
   if (e.lista.length !== cs.length + 1 || "_deVenta" in e.lista[cs.length]) fallo("guardar una ficha que solo ven\u00eda de ventas debe crearla (sin la marca interna)");
 }
 
+// ── Fotos que manda el cliente (M48): se abren con enlace firmado y solo si hay ──
+async function pruebaFotos() {
+  const fallo = (m) => errores.push("Fotos del cliente: " + m), orig = sandbox.fetch, pedidos = [];
+  const filas = [{ id: "a", clienteid: 7, tipo: "carnet", path: "7/a.jpg", creado: "2026-12-30T15:00:00Z" }, { id: "b", clienteid: 7, tipo: "mascota", path: "7/b.jpg", creado: "2026-12-30T15:00:00Z" }];
+  try {
+    sandbox.fetch = async (u, o) => { pedidos.push(String(u)); return { ok: true, status: 200, text: async () => "", json: async () => /object\/sign\/mascotas$/.test(u) ? JSON.parse(o.body).paths.map((path) => ({ path, signedURL: "/object/sign/mascotas/" + path + "?token=t" })) : filas }; };
+    const f = await enVM("cargarFotosCliente")(7);
+    if (f.length !== 2 || !/\/storage\/v1\/object\/sign\/mascotas\/7\/a\.jpg\?token=t$/.test(f[0].url)) fallo("no arma el enlace firmado: " + JSON.stringify(f));
+    if (!/clienteid=eq\.7&lista=eq\.true&oculta=eq\.false/.test(pedidos[0]) || pedidos.some((u) => /object\/public/.test(u))) fallo("debe pedir solo las de esa ficha, listas y sin ocultar: " + pedidos);
+    pedidos.length = 0; if ((await enVM("cargarFotosCliente")("venta_x")).length || pedidos.length) fallo("una ficha que solo viene de ventas no se consulta");
+    render("Ficha con foto y carnet", enVM("FotosDelCliente"), { clienteId: 7, nombre: "Luna" }, (hk) => { hk[0] = f; }, "Carnet de vacunas");
+    hookIdx = 0; hooks = []; if (enVM("FotosDelCliente")({ clienteId: 7 }) !== null) fallo("sin fotos no debe salir ningún cuadro");
+    render("Inscripción con foto", enVM("TabNotificaciones"), { clientes: [{ id: 7, nombreMascota: "Luna", telefono: "8095551234", notas: "Nos conocio por: Instagram" }], setClientes() {}, notifLeidas: new Set() }, (hk) => { hk[2] = { 7: { mascota: true, carnet: true } }; }, "foto y su carnet de vacunas");
+    if (!/pc_mascota_fotos", "PATCH", \{ clienteid: winner\.id \}/.test(script)) fallo("al unir fichas, las fotos deben pasar a la que se queda");
+  } finally { sandbox.fetch = orig; }
+}
+
 (async () => {
 await pruebaStock();
+await pruebaFotos();
 if (errores.length) {
   console.error("❌ Vistas que se romperían en pantalla:\n");
   errores.forEach((e) => console.error("  • " + e));
