@@ -2,12 +2,12 @@
 // pasarlo a Cloudflare para probar a ver si lo mudamos", con los datos reales).
 // Proyecto de Cloudflare Pages "petcolinas-app" -> https://petcolinas-app.pages.dev
 //
-// - Entrega la MISMA app que GitHub Pages, sin cambiarle un byte: solo le agrega al final (`LETRERO`) la franja que dice
+// - Entrega la MISMA app que GitHub Pages, sin cambiarle un byte: solo le agrega al final (LETRERO) la franja que dice
 //   que es la copia. Usa la misma base de Supabase y pide el mismo usuario y clave. No abre nada nuevo.
 // - Se actualiza SOLA: mira el version.txt de la app publicada (cada minuto como mucho) y, si cambio, trae la nueva.
 //   Asi la copia nunca se queda con una version vieja escribiendo en los datos reales.
 // - Guarda cada version en KV: si GitHub se cae, la copia sigue abriendo con la ultima buena.
-// - Solo salen los archivos de `TIPOS`. CLAUDE.md, docs/, supabase/ y lo demas del repo NO se ven aqui.
+// - Solo salen los archivos de TIPOS. CLAUDE.md, docs/, supabase/ y lo demas del repo NO se ven aqui.
 // Para subir un cambio de este archivo hay que desplegar el worker otra vez (API de Cloudflare). No esta enlazado a GitHub.
 const ORIGEN = "https://victorbeltre.github.io/petcolinas/";
 const BUENA = "petcolinas-app.pages.dev";
@@ -15,16 +15,16 @@ const TIPOS = { "index.html": "text/html; charset=utf-8", "logo.png": "image/png
 // Sin Content-Security-Policy a proposito: los PDF y hojas que la app abre (blob:) la heredarian.
 const FIJOS = { "X-Robots-Tag": "noindex, nofollow, noarchive", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff" };
 const SELLO = /^\d{4}-\d\d-\d\d \d\d:\d\dZ$/;
-const LETRERO = `
-<style>
-  #pc-copia { position: fixed; left: 0; right: 0; bottom: 0; height: 20px; line-height: 20px; z-index: 99990; pointer-events: none;
-    text-align: center; font: 600 11px/20px Inter, system-ui, sans-serif; color: #5c3d00; background: #ffe9b8; white-space: nowrap; overflow: hidden; }
-  body { padding-bottom: 20px; } .pc-menu { bottom: 20px !important; }
-  @media print { #pc-copia { display: none; } body { padding-bottom: 0; } }
-</style>
-<div id="pc-copia" role="note">Copia de prueba en Cloudflare · los datos son reales</div>
-<script>document.title = "COPIA · " + document.title;</script>
-`;
+const LETRERO = [
+  "", "<style>",
+  "#pc-copia { position: fixed; left: 0; right: 0; bottom: 0; height: 20px; z-index: 99990; pointer-events: none; text-align: center;",
+  "  font: 600 11px/20px Inter, system-ui, sans-serif; color: #5c3d00; background: #ffe9b8; white-space: nowrap; overflow: hidden; }",
+  "body { padding-bottom: 20px; } .pc-menu { bottom: 20px !important; }",
+  "@media print { #pc-copia { display: none; } body { padding-bottom: 0; } }",
+  "</style>",
+  "<div id='pc-copia' role='note'>Copia de prueba en Cloudflare \u00b7 los datos son reales</div>",
+  "<script>document.title = 'COPIA \u00b7 ' + document.title;</script>", "",
+].join("\n");
 let mem = { hasta: 0, v: "", archivos: {} };   // memoria de este servidor: evita releer KV en cada visita
 
 async function traer(v, a) {
@@ -34,7 +34,7 @@ async function traer(v, a) {
   if (a !== "index.html") return b.length > 1000 ? b : null;
   // Tiene que ser la app completa y de ESA version (GitHub puede tardar en repartir una publicacion).
   const d = new TextDecoder();
-  if (b.length < 1e6 || !d.decode(b.subarray(0, 120000)).includes(`const PC_BUILD = "${v}";`) || !d.decode(b.subarray(-200)).includes("</html>")) return null;
+  if (b.length < 1e6 || !d.decode(b.subarray(0, 120000)).includes('const PC_BUILD = "' + v + '";') || !d.decode(b.subarray(-200)).includes("</html>")) return null;
   const l = new TextEncoder().encode(LETRERO), t = new Uint8Array(b.length + l.length);
   t.set(b); t.set(l, b.length);
   return t;
@@ -84,7 +84,7 @@ export default {
     if (!b) return new Response("La copia no esta disponible en este momento. Intenta otra vez en un minuto.", { status: 503, headers: { ...FIJOS, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     if (a === "version.txt") return new Response(cabeza ? null : b, { headers: { ...FIJOS, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     const marca = v.replace(/\D/g, "");
-    const h = { ...FIJOS, "Content-Type": TIPOS[a], ETag: `"${marca}"`, "Cache-Control": a === "index.html" ? "no-cache" : "public, max-age=3600" };
+    const h = { ...FIJOS, "Content-Type": TIPOS[a], ETag: '"' + marca + '"', "Cache-Control": a === "index.html" ? "no-cache" : "public, max-age=3600" };
     if ((req.headers.get("If-None-Match") || "").includes(marca)) return new Response(null, { status: 304, headers: h });
     return new Response(cabeza ? null : b, { headers: h });
   },
