@@ -8,12 +8,12 @@
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0b2a43">
-<!-- Pagina PUBLICA. No lleva llaves, ni datos de clientes, ni enlaces al panel. Solo puede
-     hablar con la funcion registro-web (connect-src). Ver supabase/functions/registro-web. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src https://ulrzzddovkioxeaarnjk.supabase.co; form-action 'none'; base-uri 'none'">
+<meta name="format-detection" content="telephone=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src https://ulrzzddovkioxeaarnjk.supabase.co/functions/v1/registro-web; form-action 'none'; base-uri 'none'">
 <link rel="icon" href="logo.png">
-<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
+/* Letra Nunito, licencia SIL Open Font 1.1 */
+@font-face{font-family:Nunito;font-weight:500 800;font-display:swap;src:url(nunito.woff2) format("woff2")}
 :root{--mar:#0b2a43;--agua:#1597a8;--cielo:#dcf1f4;--mandarina:#f28a1a;--crema:#fff6ea;--linea:#c9d6de;--tinta:#10263a;--suave:#4c6275;--rojo:#b3261e}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:20px}
@@ -103,7 +103,6 @@ details .catalogo{padding:2px 10px 12px}
 .boton{display:block;width:100%;min-height:56px;border:0;border-radius:16px;background:var(--mandarina);color:#1d1204;font-weight:800;font-size:19px;padding:13px 20px;cursor:pointer;text-align:center;text-decoration:none}
 .boton:disabled{opacity:.6;cursor:wait}
 .otra{background:#fff;border:2.5px dashed var(--agua);color:#08687a;margin-top:18px}
-.wa{background:#0b7a43;color:#fff}
 .pie{display:grid;gap:8px;margin-top:30px}
 .resumen{border-top:1.5px solid var(--linea);padding:16px 0}
 .resumen p{color:var(--suave);font-size:16px}
@@ -116,7 +115,6 @@ details .catalogo{padding:2px 10px 12px}
 .listo{text-align:center;padding-top:12px}
 .listo p{margin:14px auto 24px;max-width:36ch}
 footer{background:var(--mar);color:#fff;padding:24px 18px;text-align:center;font-size:16px}
-footer a{color:#fff}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -126,13 +124,15 @@ footer a{color:#fff}
   <img id="logo" src="logo.png" alt="PetColinas" width="313" height="272">
 </div></header>
 <main id="app"></main>
-<footer>Plaza Las Colinas, Santo Domingo Oeste<br>WhatsApp <a href="https://wa.me/18097526806">809-752-6806</a>, Instagram @petcolinas</footer>
+<footer>Plaza Las Colinas, Santo Domingo Oeste<br>WhatsApp 809-752-6806</footer>
 
 <script>
 {
 "use strict";
 const FUNCION = "https://ulrzzddovkioxeaarnjk.supabase.co/functions/v1/registro-web";
-const WA = "18097526806";
+// Cualquier otra copia de esta página manda a la buena, que es la única que la función acepta.
+const PAGINA = "https://petcolinas-registro.pages.dev";
+if (location.origin !== PAGINA) location.replace(PAGINA);
 /* LISTAS: iguales a supabase/functions/registro-web/validar.mjs (registro-check.js lo vigila) */
 const GRUPOS = { peluqueria: "Baño y peluquería", veterinaria: "Veterinaria", productos: "Farmacia y tienda" };
 // Respaldo por si no cargan los precios. Los precios y los productos llegan del servidor.
@@ -425,20 +425,14 @@ function paso3() {
     E("div", { cls: "trampa", "aria-hidden": "true" }, E("input", { type: "text", id: "referencia", name: "ref_interna_x", tabindex: "-1", autocomplete: "off" })),
     falloEnvio && E("div", { cls: "aviso", role: "alert" }, falloEnvio),
     E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "enviar", disabled: enviando, onclick: enviar }, enviando ? avance || "Enviando…" : "Enviar registro"),
-      falloEnvio && E("a", { cls: "boton wa", href: enlaceWA() }, "Escribir por WhatsApp"),
       E("button", { type: "button", cls: "enlace", onclick: () => ir(2) }, "Volver a mis mascotas"))];
-}
-function enlaceWA() {
-  const quiere = S.mascotas.filter((m) => pedido(m).length).map((m) => m.nombre.trim() + ": " + lista(pedido(m).map(([n]) => minus(n))));
-  return "https://wa.me/" + WA + "?text=" + encodeURIComponent("Hola, soy " + S.dueno.nombre.trim() + ". " + (falloEnvio ? "Quiero registrar a " : "Acabo de registrar a ") + lista(S.mascotas.map((m) => m.nombre.trim())) + "." +
-    (quiere.length ? "\nMe interesa:\n" + quiere.join("\n") : "") + "\n¿Cuándo puedo ir?");
 }
 function final() {
   const n = S.mascotas.map((m) => m.nombre.trim()), faltan = S.mascotas.reduce((t, m) => t + fotosDe(m).length, 0);
   return [E("div", { cls: "listo" }, E("h2", {}, "Gracias, " + S.dueno.nombre.trim().split(/\s+/)[0]), E("p", {}, "Recibimos el registro de " + lista(n) + ". En breve el equipo de PetColinas te contactará para confirmar tu cita."),
     faltan > 0 && E("div", { cls: "aviso", role: "alert", id: "faltan" }, "Tu registro llegó completo, pero " + (faltan === 1 ? "una foto no se pudo subir." : faltan + " fotos no se pudieron subir.") + " Puedes intentarlo otra vez o traer el carnet el día de tu visita.",
       E("p", { style: "margin:12px 0 0;max-width:none" }, E("button", { type: "button", cls: "boton", disabled: enviando, onclick: async () => { enviando = true; pintar(); await subirFotos(); enviando = false; pintar(); } }, enviando ? avance || "Enviando…" : "Intentar otra vez"))),
-    E("a", { cls: "boton wa", href: enlaceWA() }, "Pedir mi cita por WhatsApp"), E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); FOTOS.clear(); errores = {}; try { sessionStorage.removeItem("registro2"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
+    E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); FOTOS.clear(); errores = {}; try { sessionStorage.removeItem("registro2"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
 }
 
 function hoy() { return new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" }); }
@@ -518,7 +512,7 @@ async function enviar() {
   if (Object.keys(errores).length) return pintarError();
   const datos = cuerpo(); enviando = true; falloEnvio = ""; pintar();
   try { await (window.PC_PRUEBA ? window.PC_PRUEBA(datos) : mandar(datos)); await subirFotos(); S.paso = 4; }
-  catch (e) { falloEnvio = (e && e.name === "Error" && e.message) || "No se pudo enviar. Revisa tu conexión y toca Enviar otra vez: no se pierde lo que escribiste."; }
+  catch (e) { falloEnvio = (e && e.name === "Error" && e.message) || "No se pudo enviar. Revisa tu conexión y toca Enviar otra vez: no se pierde lo que escribiste. Si sigue igual, escríbenos por WhatsApp al 809-752-6806."; }
   enviando = false; pintar(); if (S.paso === 4) { try { sessionStorage.removeItem("registro2"); } catch (e) {} scrollTo({ top: Math.max(0, app.offsetTop - 8) }); }
 }
 pintar();

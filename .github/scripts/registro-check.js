@@ -9,7 +9,14 @@ const igual = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) fallo(
 for (const [re, que] of [[/eyJ[A-Za-z0-9_-]{10,}/, "una llave JWT"], [/sb_(publishable|secret)_/, "una llave de Supabase"], [/apikey|service_role|FORM_INTAKE_SECRET/i, "una credencial"],
   [/rest\/v1|github\.io|pc_clientes|pc_session/, "un camino a la base o al panel"], [/innerHTML|insertAdjacentHTML|document\.write|\beval\(/, "HTML armado con texto (riesgo de inyección)"]])
   if (re.test(html)) fallo("registro/index.html contiene " + que);
-if (!/connect-src https:\/\/ulrzzddovkioxeaarnjk\.supabase\.co;/.test(html)) fallo("la página debe poder hablar solo con Supabase (connect-src)");
+// Víctor (30 dic): los clientes ven SOLO esta página. Ningún enlace, ni a otro sitio ni al panel; lo único de fuera es la función que guarda.
+if (!/connect-src https:\/\/ulrzzddovkioxeaarnjk\.supabase\.co\/functions\/v1\/registro-web;/.test(html)) fallo("la página debe poder hablar solo con su función (connect-src)");
+if (/<a[\s>]|E\("a"|window\.open|wa\.me|<iframe|<form/i.test(html)) fallo("la página no lleva enlaces");
+const PAGINA = (html.match(/const PAGINA = "(https:\/\/[^"/]+)";/) || [])[1];
+for (const u of html.match(/(?:https?:)?\/\/[a-z0-9.-]+\.[a-z]{2,}[^\s"'`;)]*/gi) || []) if (u !== PAGINA && u !== "https://ulrzzddovkioxeaarnjk.supabase.co/functions/v1/registro-web") fallo("la página nombra otro sitio: " + u);
+if (/panel|administrador|netlify|github|victorbeltre/i.test(html)) fallo("la página nombra el panel, la tienda o el repositorio");
+if (!PAGINA || !fs.readFileSync("supabase/functions/registro-web/index.ts", "utf8").includes('const ORIGENES = ["' + PAGINA + '"];')) fallo("PAGINA y ORIGENES deben ser la misma dirección");
+if (!fs.existsSync("registro/nunito.woff2")) fallo("falta la letra");
 const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
 try { new Function(script); } catch (e) { fallo("SINTAXIS de registro/index.html: " + e.message); }
 
