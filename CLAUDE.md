@@ -162,6 +162,12 @@ PENDIENTE DE VICTOR en este modulo:
 Reemplaza al formulario de Google. Pagina publica APARTE del panel (`registro/index.html`, sin llaves
 ni enlaces al panel), en https://petcolinas-registro.pages.dev (Cloudflare Pages, otra
 direccion a proposito: quien recorte el enlace no cae en la pantalla de entrada del panel).
+- COMO SE PUBLICA (30 dic 2026, ~5:20 PM): proyecto `petcolinas-registro` de Cloudflare Pages con un worker
+  (`.github/cloudflare/registro-worker.js`) que sirve SOLO `registro/` de UN commit fijo (`VERSION`) y lo guarda en KV.
+  Subir a main NO cambia la pagina: para publicar un cambio hay que poner el commit nuevo en `VERSION` y desplegar el
+  worker otra vez (API de Cloudflare). Cualquier otra ruta vuelve al formulario. No esta enlazado a GitHub.
+- SIN ENLACES (Victor, 30 dic, voz: "que no tenga enlace a ningun otro sitio, que no puedan ver nada que tenga que ver
+  con el administrador"): la pagina no lleva ni WhatsApp; el numero va como texto. `registro-check.js` lo vigila.
 - Camino: pagina -> Edge Function `registro-web` (publica, sin JWT) -> `pc_registro_web_guardar`
   (solo service_role). La funcion solo AGREGA y contesta lo mismo exista o no el cliente. Si cambia
   la direccion de la pagina hay que cambiar `ORIGENES` en la funcion.
