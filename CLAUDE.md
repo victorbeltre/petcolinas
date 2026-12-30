@@ -186,6 +186,9 @@ direccion a proposito: quien recorte el enlace no cae en la pantalla de entrada 
   Nadie sube con la llave publica ni con sesion: solo la funcion. Se ven en la ficha del CRM, en Evolucion y en
   Inscripciones (`FotosDelCliente`). "Quitar" las oculta, no borra. Al unir fichas a mano, pasar tambien sus fotos.
   Tope 150 fotos al dia (el plan gratis de Supabase trae 1 GB).
+- AGREGAR OTRA MASCOTA (Victor, 30 dic, voz): la nueva sale SIEMPRE vacia y con su espacio para la foto, aunque la
+  anterior este a medias; esa queda cerrada arriba con "Falta: ..." y "Completar". No se envia hasta completarlas todas;
+  la que quedo en blanco no cuenta. (Antes el boton rebotaba al mismo formulario lleno y parecia que copiaba los datos.)
 - Topes: 20 envios por hora por conexion, 5 al dia por telefono, 150 al dia en total.
 - `validar.mjs` quita < > | y las marcas "Guardado en CRM"/"Notificacion archivada": un cliente que las
   escribiera esconderia su registro o meteria HTML en el panel. No aflojarlo.

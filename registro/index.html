@@ -57,6 +57,7 @@ textarea{min-height:84px;resize:vertical}
 .cerrada div{flex:1}
 .cerrada .enlace{flex:none}
 .cerrada p{color:var(--suave);font-size:16px}
+.cerrada .falta{color:#8f4300;font-weight:700}
 .grupo{font-weight:800;color:var(--suave);font-size:15px;margin:14px 0 7px}
 .catalogo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 @media(min-width:560px){.catalogo{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -280,7 +281,7 @@ function explicar(x, precio, elegido, tocar) {
 }
 // ── Fotos ── Solo en la memoria de la página: no van al borrador. Antes de salir del teléfono se
 // achican, y al volver a dibujarlas se les va lo que traen escondido (el lugar donde se tomaron).
-const FOTOS = new Map(), TOPE = { mascota: 1, carnet: 3 };
+const FOTOS = new Map(), preparando = new Set(), TOPE = { mascota: 1, carnet: 3 };
 const fotosDe = (m, tipo) => (FOTOS.get(m.id) || []).filter((f) => !tipo || f.tipo === tipo);
 const lienzo = (img, lado) => { const e = Math.min(1, lado / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(img.naturalWidth * e)); c.height = Math.max(1, Math.round(img.naturalHeight * e));
@@ -299,12 +300,12 @@ async function achicar(archivo, tipo) {
 }
 function selectorFotos(m, tipo) {
   const id = "foto-" + tipo + "-" + m.id, l = fotosDe(m, tipo), que = tipo === "mascota" ? "Foto de la mascota" : "Página del carnet";
-  const otra = () => { const v = $("c-" + id); if (v) v.replaceWith(selectorFotos(m, tipo)); };
+  const otra = () => { const v = $("c-" + id); if (v) v.replaceWith(selectorFotos(m, tipo)); else if (S.paso > 1 && !enviando) pintar(); };
   const elegir = async (e) => {
     const f = [...e.target.files].slice(0, TOPE[tipo] - l.length); if (!f.length) return;
-    e.target.disabled = true; e.target.parentNode.firstChild.textContent = "Preparando la foto…"; delete errores[id];
+    e.target.disabled = true; e.target.parentNode.firstChild.textContent = "Preparando la foto…"; delete errores[id]; preparando.add(m.id);
     for (const a of f) if (fotosDe(m, tipo).length < TOPE[tipo]) try { const n = await achicar(a, tipo); FOTOS.set(m.id, [...fotosDe(m), n]); } catch (x) { errores[id] = "Esa foto no se pudo abrir. Prueba con otra, o tómala de nuevo."; }
-    otra();
+    preparando.delete(m.id); otra();
   };
   return campo(id, tipo === "mascota" ? "Foto de " + (m.nombre.trim() || "tu mascota") : "Foto del carnet de vacunas", E("div", { cls: "fotos" },
     l.map((f, i) => E("div", {}, E("img", { src: f.mini, alt: que + (l.length > 1 ? " " + (i + 1) : "") }), E("button", { type: "button", "aria-label": "Quitar: " + que.toLowerCase() + (l.length > 1 ? " " + (i + 1) : ""), onclick: () => { FOTOS.set(m.id, fotosDe(m).filter((y) => y !== f)); otra(); } }, E("i", { "aria-hidden": "true" }, "×")))),
@@ -322,7 +323,7 @@ function marcar(m, g) {
 }
 const cuantos = (m, s) => { const n = productosDe(m).filter((x) => x.s === s && m.productos.includes(x.id)).length; return n ? " (" + n + (n === 1 ? " elegido)" : " elegidos)") : ""; };
 function bloqueQue(m) {
-  const k = (c) => c + "-" + m.id, quien = m.nombre.trim() || "tu mascota", otra = S.mascotas.find((x) => x !== m && x.especie && gruposDe(x).every((g) => contesto(x, g)));
+  const k = (c) => c + "-" + m.id, quien = m.nombre.trim() || "tu mascota", otra = S.mascotas.find((x) => x !== m && x.nombre.trim() && x.especie && gruposDe(x).every((g) => contesto(x, g)));
   if (!m.especie) return E("div", { id: k("que") });
   ajustar(m);
   return E("div", { id: k("que") }, E("div", { cls: "campo" }, E("h3", {}, "¿Qué te gustaría para " + quien + "?"),
@@ -358,6 +359,8 @@ function formMascota(m, i) {
   const peso = (v) => { const n = parseFloat(String(v).replace(",", ".")); if (n > 0) { m.tamano = n < 22 ? "pequeno" : n <= 55 ? "mediano" : "grande"; TAMANOS.forEach(([t], j) => $(k("tamano") + "-" + j).setAttribute("aria-pressed", String(t === m.tamano))); } };
   return E("section", { cls: "mascota", id: m.id, "aria-label": "Mascota " + (i + 1) },
     E("h3", {}, S.mascotas.length > 1 ? "Mascota " + (i + 1) : "Tu mascota"),
+    S.mascotas.length > 1 && (Object.keys(errores).some((c) => c.endsWith(m.id)) ? E("p", { cls: "error", role: "alert" }, "Lo que falta de " + (m.nombre.trim() || "esta mascota") + " está en rojo.")
+      : vacia(m) && E("p", { cls: "ayuda", style: "margin:4px 0 0" }, "Pon aquí los datos de la nueva. Lo que llenaste antes quedó guardado arriba.")),
     campo(k("nombre"), "Nombre", texto(k("nombre"), m, "nombre", { max: 40, mayus: "words" })),
     selectorFotos(m, "mascota"),
     campo(k("especie"), "¿Qué animal es?", opciones(k("especie"), m, "especie", ["Perro", "Gato", "Conejo", ["Otro", "Otro animal"]], { al: () => { m.raza = ""; } }), { grupo: true }),
@@ -381,17 +384,29 @@ function formMascota(m, i) {
       campo(k("color"), "Color o señas", texto(k("color"), m, "color", { max: 80 }), { opcional: true }),
       campo(k("vet"), "Otro veterinario que lo atienda", texto(k("vet"), m, "veterinarioexterno", { max: 120 }), { opcional: true })]
       : E("p", { style: "margin-top:14px" }, E("button", { type: "button", cls: "enlace", id: k("mas"), onclick: () => { m.mas = true; pintar("c-" + k("conducta")); } }, "Agregar carácter, color u observaciones")),
-    S.mascotas.length > 1 && E("button", { type: "button", cls: "enlace quitar", onclick: () => quitar(m) }, "Quitar a " + quien));
+    S.mascotas.length > 1 && E("button", { type: "button", cls: "enlace quitar", onclick: () => quitar(m) }, m.nombre.trim() ? "Quitar a " + quien : "Quitar esta mascota"));
 }
 function quitar(m) { FOTOS.delete(m.id); S.mascotas = S.mascotas.filter((x) => x !== m); if (S.abierta === m.id) S.abierta = S.mascotas.length === 1 ? S.mascotas[0].id : ""; pintar(); }
-function abrir(m) { const a = S.mascotas.find((x) => x.id === S.abierta); if (a && a !== m && !revisarMascota(a)) return pintarError(); errores = {}; S.abierta = m.id; pintar(m.id); }
+function abrir(m) { soltarVacias(m); errores = fallas(m); S.abierta = m.id; pintar(m.id); }
+// La nueva sale siempre vacía. La que estaba abierta queda guardada arriba aunque le falten
+// datos (la tarjeta dice cuáles), y no se puede enviar hasta completarla.
+function agregar() {
+  const a = S.mascotas.find((x) => x.id === S.abierta);
+  if (a && vacia(a)) { errores = { ["nombre-" + a.id]: "Llena primero los datos de esta mascota." }; return pintarError(); }
+  const m = mascotaNueva(); errores = {}; S.mascotas.push(m); S.abierta = m.id; pintar(m.id);
+}
+const comoSeLlama = (m) => m.nombre.trim() || "Mascota " + (S.mascotas.indexOf(m) + 1);
+function tarjetaCerrada(m) {
+  const falta = leFalta(m), f = [fotosDe(m, "mascota").length && "su foto", fotosDe(m, "carnet").length && "su carnet"].filter(Boolean);
+  return E("section", { cls: "mascota cerrada", id: m.id }, E("div", {}, E("h3", {}, comoSeLlama(m)), E("p", {}, [describir(m), f.length ? "Con " + lista(f) : ""].filter(Boolean).join(". ")),
+      falta.length && E("p", { cls: "falta" }, "Falta: " + lista(falta) + ".")),
+    E("button", { type: "button", cls: "enlace", "aria-label": (falta.length ? "Completar a " : "Editar a ") + comoSeLlama(m), onclick: () => abrir(m) }, falta.length ? "Completar" : "Editar"));
+}
 function paso2() {
   return [E("h2", {}, S.mascotas.length > 1 ? "Tus " + S.mascotas.length + " mascotas" : "Tus mascotas"),
     E("p", { style: "margin-top:6px" }, S.mascotas.length > 1 ? "Van todas juntas en este registro." : "¿Tienes más de una? Llena la primera y agrega las demás abajo."),
-    S.mascotas.map((m, i) => m.id === S.abierta ? formMascota(m, i) : E("section", { cls: "mascota cerrada", id: m.id },
-      E("div", {}, E("h3", {}, m.nombre), E("p", {}, describir(m))), E("button", { type: "button", cls: "enlace", "aria-label": "Editar a " + m.nombre, onclick: () => abrir(m) }, "Editar"))),
-    S.mascotas.length < MAX_MASCOTAS && E("button", { type: "button", cls: "boton otra", id: "otra", onclick: () => { const m = mascotaNueva(); const a = S.mascotas.find((x) => x.id === S.abierta);
-      if (a && !revisarMascota(a)) return pintarError(); errores = {}; S.mascotas.push(m); S.abierta = m.id; pintar(m.id); } }, "Agregar otra mascota"),
+    S.mascotas.map((m, i) => m.id === S.abierta ? formMascota(m, i) : tarjetaCerrada(m)),
+    S.mascotas.length < MAX_MASCOTAS && E("button", { type: "button", cls: "boton otra", id: "otra", onclick: agregar }, "Agregar otra mascota"),
     E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "sigue", onclick: () => avanzar(3) }, "Revisar y enviar"), E("button", { type: "button", cls: "enlace", onclick: () => ir(1) }, "Volver a mis datos"))];
 }
 function paso3() {
@@ -423,7 +438,7 @@ function final() {
   return [E("div", { cls: "listo" }, E("h2", {}, "Gracias, " + S.dueno.nombre.trim().split(/\s+/)[0]), E("p", {}, "Recibimos el registro de " + lista(n) + ". En breve el equipo de PetColinas te contactará para confirmar tu cita."),
     faltan > 0 && E("div", { cls: "aviso", role: "alert", id: "faltan" }, "Tu registro llegó completo, pero " + (faltan === 1 ? "una foto no se pudo subir." : faltan + " fotos no se pudieron subir.") + " Puedes intentarlo otra vez o traer el carnet el día de tu visita.",
       E("p", { style: "margin:12px 0 0;max-width:none" }, E("button", { type: "button", cls: "boton", disabled: enviando, onclick: async () => { enviando = true; pintar(); await subirFotos(); enviando = false; pintar(); } }, enviando ? avance || "Enviando…" : "Intentar otra vez"))),
-    E("a", { cls: "boton wa", href: enlaceWA() }, "Pedir mi cita por WhatsApp"), E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); FOTOS.clear(); try { sessionStorage.removeItem("registro2"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
+    E("a", { cls: "boton wa", href: enlaceWA() }, "Pedir mi cita por WhatsApp"), E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); FOTOS.clear(); errores = {}; try { sessionStorage.removeItem("registro2"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
 }
 
 function hoy() { return new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" }); }
@@ -435,10 +450,10 @@ function revisarDueno() {
   if (d.email.trim() && !/^[^\s@,]+@[^\s@,]+\.[^\s@,.]+$/.test(d.email.trim())) errores.email = "Revisa el correo, por ejemplo ana@gmail.com.";
   return !Object.keys(errores).length;
 }
-function revisarMascota(m) {
-  const k = (c) => c + "-" + m.id, q = m.nombre.trim(); errores = {};
+function fallas(m) {
+  const k = (c) => c + "-" + m.id, q = m.nombre.trim(), errores = {};
   if (!/\p{L}/u.test(q)) errores[k("nombre")] = "Escribe su nombre.";
-  else if (S.mascotas.some((x) => x !== m && norm(x.nombre) === norm(q))) errores[k("nombre")] = "Ya pusiste una mascota con ese nombre. Agrégale algo que la distinga.";
+  else if (S.mascotas.slice(0, S.mascotas.indexOf(m)).some((x) => norm(x.nombre) === norm(q))) errores[k("nombre")] = "Ya pusiste una mascota con ese nombre. Agrégale algo que la distinga.";
   if (!m.especie) errores[k("especie")] = "Elige qué animal es.";
   else if (!m.raza.trim()) errores[k("raza")] = m.especie === "Otro" ? "Escribe qué animal es." : "Escribe la raza, o toca Mestizo o No sé la raza.";
   if (m.especie === "Perro" && !m.tamano) errores[k("tamano")] = "Elige el tamaño más parecido.";
@@ -447,11 +462,16 @@ function revisarMascota(m) {
   if (m.edad.modo === "fecha" && !(m.edad.fecha && m.edad.fecha <= hoy())) errores[k("edad")] = "Pon la fecha de nacimiento, o toca Sé la edad.";
   if (m.especie) for (const g of gruposDe(m)) if (!contesto(m, g)) errores[k("g-" + g)] = "Elige lo que te interese o toca Ninguno.";
   if (!m.salud) errores[k("salud")] = "Responde sí o no: es importante para atenderlo bien.";
-  return !Object.keys(errores).length;
+  return errores;
 }
+const FALTA = { nombre: "el nombre", especie: "qué animal es", raza: "la raza", tamano: "el tamaño", sexo: "el sexo", edad: "la edad", g: "qué te interesa", salud: "si tiene alguna condición" };
+const leFalta = (m) => [...new Set(Object.keys(fallas(m)).map((c) => FALTA[c.split("-")[0]]))];
+// Sin nada escrito ni fotos: se tocó "Agregar otra mascota" y no se llenó.
+const vacia = (m) => !fotosDe(m).length && !preparando.has(m.id) && JSON.stringify({ ...m, id: "" }) === JSON.stringify({ ...mascotaNueva(), id: "" });
+const soltarVacias = (menos) => { const l = S.mascotas.filter((m) => m === menos || !vacia(m)); S.mascotas = l.length ? l : S.mascotas.slice(0, 1); };
 function avanzar(p) {
   if (p === 2 && !revisarDueno()) return pintarError();
-  if (p === 3) for (const m of S.mascotas) if (!revisarMascota(m)) { S.abierta = m.id; return pintarError(); }
+  if (p === 3) { soltarVacias(); for (const m of S.mascotas) { errores = fallas(m); if (Object.keys(errores).length) { const otra = S.abierta !== m.id; S.abierta = m.id; return otra ? pintar(m.id) : pintarError(); } } }
   ir(p);
 }
 // Si vuelve atrás a corregir algo, el próximo envío es otro (el mismo número no se guarda dos veces).
