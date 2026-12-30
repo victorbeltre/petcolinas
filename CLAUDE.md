@@ -521,6 +521,29 @@ pomerania, chow...) 35; pelo corto (chihuahua, pug, bulldog, pitbull...) 42; sin
 tamaño (pequeño 28, mediano 35, grande 42); sin nada, 28. El WhatsApp le explica al dueño que la
 fecha sale de la raza/tamaño (`motivo`). Costumbre de peluqueria, no guia veterinaria.
 
+## CANCELAR UNA FACTURA Y EL STOCK (30 dic 2026) — EN PRUEBA hasta el si de Victor
+Victor: se factura una pastilla, el cliente no paga, se cancela, al otro dia paga y se le cobra otra
+vez, y el stock baja al doble. Causas comprobadas en los datos (cancelar SI devolvia desde el 10 nov):
+- Se facturaba de nuevo lo que ya estaba facturado sin pagar (dos facturas, una entrega). Ahora
+  `confirmarSiYaEstaPendiente` avisa antes (misma mascota aproximada, mismo producto, 60 dias).
+- "2x": en `items` de una venta el `precio` es el TOTAL de la linea; la factura lo leia por unidad
+  (2 pastillas = 80 -> 160 con abrir y guardar, 320 al cobrar) y para cuadrar se subia la cantidad:
+  otro descuento. `lineaFacturaDeVenta` / `precioUnitarioLinea` pasan a precio por unidad.
+REGLAS:
+- El stock vuelve SOLO por lo que se borro de verdad: `deleteRow` contesta `{borradas}` (1, 0 = otro
+  equipo ya la habia borrado, null = no se pudo y la venta se vuelve a mostrar). Todo borrado pasa por
+  `borrarVentasYDevolver`. Una factura `venta_...` sin ventas detras no devuelve nada.
+- `sumarAlStock` es condicional (`stock=eq.<leido>`): nunca pisa la venta de otra caja.
+- Notificacion "Confirma lo que hay en stock" (`ConfirmarStock`, montada en la raiz): producto, lo que
+  se movio, lo que dice el sistema y "¿Cuantos hay?". Sale al cancelar y al editar si algo volvio, subio
+  la cantidad de un producto ya facturado o la factura es de otro dia. Corregir o "Contar despues" deja
+  un aviso en pc_avisos.
+- El producto exacto (`prodId`) se conserva en las lineas de factura; Mi Vitrina guarda `items`.
+- Una factura SEPARADA (`___s<id>`) borra o edita solo su venta, no todas las del dia.
+- `pc_ventas_local` guarda solo lo que falta por subir; lo borrado en otro equipo (ultima accion
+  "borrar" en pc_auditoria) no se vuelve a subir (`idsBorradosEnOtroEquipo`): asi volvian ventas canceladas.
+- pc_auditoria se inserta sin "merge-duplicates": desde el 6 sep fallaba para todo el que no es admin.
+
 ## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
 Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las
 ventas GUARDADAS: al agregarle un desenrede (690) a un baño (800) en el formulario, la devuelta se
