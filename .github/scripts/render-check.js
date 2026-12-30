@@ -1143,6 +1143,39 @@ async function pruebaStock() {
   } finally { Object.assign(sandbox, orig); }
 }
 
+// ── Hermanos y fichas del formulario (30 dic 2026) ──
+{
+  const fallo = (m) => errores.push("Hermanos: " + m);
+  const cs = [
+    { id: 1798654893510, nombreMascota: "Luna P\u00e9rez", especie: "Perro", nombrePropietario: "Ana P\u00e9rez", telefono: "809-555-1234", notas: "Nos conocio por: Instagram | Servicio: Ba\u00f1o" },
+    { id: 1798654893511, nombreMascota: "Iris P\u00e9rez", especie: "Gato", nombrePropietario: "Ana P\u00e9rez", telefono: "1 (809) 555-1234", notas: "Nos conocio por: Instagram" },
+    { id: 7, nombreMascota: "luna perez", nombrePropietario: "", telefono: "8095551234", notas: "" },
+    { id: 8, nombreMascota: "Toby", nombrePropietario: "Ana P\u00e9rez", telefono: "829-555-0000", notas: "" },
+    { id: 9, nombreMascota: "Sin tel", nombrePropietario: "Ana P\u00e9rez", telefono: "", notas: "" }, { id: 10, nombreMascota: "Sin tel 2", nombrePropietario: "", telefono: "", notas: "" }];
+  const mapa = enVM("mapaHermanos")(cs), h = (c) => enVM("hermanosDe")(c, mapa).map((x) => x.nombreMascota).join("|");
+  if (h(cs[0]) !== "Iris P\u00e9rez") fallo("mismo tel\u00e9fono = hermanas, sin contar la ficha repetida: " + h(cs[0]));
+  if (h(cs[3]) !== "" || h(cs[4]) !== "") fallo("un tocayo o una ficha sin tel\u00e9fono no son hermanos: " + h(cs[3]) + "/" + h(cs[4]));
+  const props = { clientes: cs, setClientes() {}, ventas: [], setVentas() {}, historias: [], citas: [], setTab() {}, setCrmClienteInicial() {} };
+  render("CRM > ficha con hermanos", sandbox.CRM || enVM("CRM"), props, (hk) => { hk[1] = "detalle"; hk[2] = cs[0]; }, "TarjetaHermanos");
+  render("Inscripciones con hermanos", enVM("TabNotificaciones"), { clientes: cs, setClientes() {}, notifLeidas: new Set() }, null, "Hermanos: Iris P\u00e9rez");
+  // Editar una ficha del formulario NO crea otra; una "de venta" si se crea.
+  const editar = (sel) => {
+    const orig = sandbox.fetch, out = { subidas: [], lista: cs.slice() };
+    sandbox.fetch = async (u, o) => { if (o && o.method === "POST") out.subidas.push(JSON.parse(o.body)); return { ok: true, status: 201, json: async () => [], text: async () => "" }; };
+    const comp = enVM("CRM"), pr = { ...props, setClientes: (f) => { out.lista = typeof f === "function" ? f(cs) : f; } };
+    hookIdx = 0; hooks = []; comp(pr);
+    hooks[0] = { ...sel, nombrePropietario: "Ana P\u00e9rez D\u00edaz" }; hooks[1] = "nuevo"; hooks[2] = sel; hooks[7] = true; hookIdx = 0;
+    const busca = (n) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const x of n) { const y = busca(x); if (y) return y; } return null; }
+      if (n.p && typeof n.p.onClick === "function" && /Guardar/i.test(JSON.stringify(n.c || ""))) return n.p.onClick; return busca(n.c); };
+    const guardar = busca(comp(pr)); if (!guardar) fallo("no encontr\u00e9 el bot\u00f3n Guardar de la ficha"); else guardar();
+    sandbox.fetch = orig; return out;
+  };
+  let e = editar(cs[0]);
+  if (e.lista.length !== cs.length || e.lista[0].id !== cs[0].id || e.lista[0].nombrePropietario !== "Ana P\u00e9rez D\u00edaz") fallo("editar una ficha del formulario cre\u00f3 otra: " + e.lista.length);
+  e = editar({ id: 90003, _deVenta: true, nombreMascota: "De venta", telefono: "8095550000" });
+  if (e.lista.length !== cs.length + 1 || "_deVenta" in e.lista[cs.length]) fallo("guardar una ficha que solo ven\u00eda de ventas debe crearla (sin la marca interna)");
+}
+
 (async () => {
 await pruebaStock();
 if (errores.length) {

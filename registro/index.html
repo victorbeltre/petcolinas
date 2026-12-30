@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="es-DO">
+<head>
+<meta charset="utf-8">
+<title>Registro de mascotas PetColinas</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Registra a tus mascotas en PetColinas antes de tu visita. Plaza Las Colinas, Santo Domingo Oeste.">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b2a43">
+<!-- Pagina PUBLICA. No lleva llaves, ni datos de clientes, ni enlaces al panel. Solo puede
+     hablar con la funcion registro-web (connect-src). Ver supabase/functions/registro-web. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src https://ulrzzddovkioxeaarnjk.supabase.co; form-action 'none'; base-uri 'none'">
+<link rel="icon" href="logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--mar:#0b2a43;--agua:#1597a8;--cielo:#dcf1f4;--mandarina:#f28a1a;--crema:#fff6ea;--linea:#c9d6de;--tinta:#10263a;--suave:#4c6275;--rojo:#b3261e}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:20px}
+body{margin:0;background:#fff;color:var(--tinta);color-scheme:light;font:500 17px/1.5 Nunito,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(30px,8vw,42px);line-height:1.08;font-weight:800;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:26px;line-height:1.15;font-weight:800}
+h3{font-size:18px;font-weight:800}
+header{border-top:8px solid var(--agua);padding:16px max(18px,5vw) 0}
+.tapa{max-width:640px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;align-items:center}
+.tapa p{margin-top:10px;max-width:34ch;color:var(--mar)}
+.tapa img{width:clamp(128px,36vw,200px);height:auto}
+main{max-width:640px;margin:auto;padding:22px 18px 64px}
+.pasos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 26px;padding:0;list-style:none;font-size:15px;font-weight:700;color:var(--suave)}
+.pasos li{border-top:5px solid var(--linea);padding-top:7px}
+.pasos .hecho{border-color:var(--agua)}
+.pasos .aqui{border-color:var(--mandarina);color:var(--tinta)}
+.campo{margin-top:22px;border:0;padding:0}
+.campo>label,.campo>legend,.rotulo{display:block;font-weight:800;margin-bottom:7px;padding:0}
+.ayuda{color:var(--suave);font-size:15px;margin:-3px 0 8px}
+.op{font-weight:500;color:var(--suave)}
+input[type=text],input[type=tel],input[type=email],input[type=date],input[type=number],select,textarea{width:100%;min-height:50px;border:1.5px solid #8fa3b1;border-radius:12px;padding:10px 14px;background:#fff}
+textarea{min-height:84px;resize:vertical}
+:is(input,select,textarea,button,a):focus-visible{outline:3px solid var(--agua);outline-offset:2px}
+.mal :is(input,select,textarea){border-color:var(--rojo)}
+.error{color:var(--rojo);font-weight:700;font-size:15px;margin-top:6px}
+.fichas{display:flex;flex-wrap:wrap;gap:8px}
+.ficha{min-height:46px;border:1.5px solid #8fa3b1;border-radius:23px;padding:8px 17px;background:#fff;cursor:pointer;font-weight:700;text-align:start}
+.ficha[aria-pressed=true]{background:var(--mar);border-color:var(--mar);color:#fff}
+.tres{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.tres .ficha{border-radius:14px;padding:12px 10px;text-align:center;line-height:1.25}
+.tres small{display:block;font-weight:500;font-size:14px;margin-top:3px}
+.fila{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px;margin-top:8px}
+.sugerencias{border:1.5px solid var(--linea);border-radius:12px;margin-top:6px;overflow:hidden}
+.sugerencias button{display:block;width:100%;min-height:46px;border:0;border-bottom:1px solid var(--linea);background:#fff;text-align:start;padding:9px 14px;cursor:pointer}
+.sugerencias button:last-child{border:0}
+.sugerencias button:hover{background:var(--cielo)}
+.mascota{background:var(--crema);margin:18px -18px 0;padding:22px 18px 26px}
+.cerrada{display:flex;gap:6px 12px;align-items:center;padding-block:16px;border-bottom:2px solid #fff}
+.cerrada div{flex:1}
+.cerrada .enlace{flex:none}
+.cerrada p{color:var(--suave);font-size:16px}
+.grupo{font-weight:800;color:var(--suave);font-size:15px;margin:14px 0 7px}
+.enlace{background:none;border:0;padding:10px 4px;min-height:44px;font-weight:800;color:#08687a;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.quitar{color:var(--rojo)}
+.boton{display:block;width:100%;min-height:56px;border:0;border-radius:16px;background:var(--mandarina);color:#1d1204;font-weight:800;font-size:19px;padding:13px 20px;cursor:pointer;text-align:center;text-decoration:none}
+.boton:disabled{opacity:.6;cursor:wait}
+.otra{background:#fff;border:2.5px dashed var(--agua);color:#08687a;margin-top:18px}
+.wa{background:#0b7a43;color:#fff}
+.pie{display:grid;gap:8px;margin-top:30px}
+.resumen{border-top:1.5px solid var(--linea);padding:16px 0}
+.resumen p{color:var(--suave);font-size:16px}
+.terminos{background:#f1f5f7;border-radius:14px;padding:16px 18px;margin-top:22px}
+.terminos ol{margin:8px 0 14px;padding-inline-start:22px;font-size:16px}
+.marca{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;align-items:start;font-weight:800;cursor:pointer}
+.marca input{width:26px;height:26px;margin:0;accent-color:var(--mar)}
+.trampa{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.aviso{background:#fdeceb;border-radius:14px;padding:14px 16px;margin-top:18px;color:#7d1a14;font-weight:700}
+.listo{text-align:center;padding-top:12px}
+.listo p{margin:14px auto 24px;max-width:36ch}
+footer{background:var(--mar);color:#fff;padding:24px 18px;text-align:center;font-size:16px}
+footer a{color:#fff}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><div class="tapa">
+  <div><h1 id="titulo">Registra a tus mascotas</h1><p id="bajada">Llénalo antes de tu visita. Si traes varias, van todas juntas en un solo envío.</p></div>
+  <img id="logo" src="logo.png" alt="PetColinas" width="313" height="272">
+</div></header>
+<main id="app"></main>
+<footer>Plaza Las Colinas, Santo Domingo Oeste<br>WhatsApp <a href="https://wa.me/18097526806">809-752-6806</a>, Instagram @petcolinas</footer>
+
+<script>
+{
+"use strict";
+const FUNCION = "https://ulrzzddovkioxeaarnjk.supabase.co/functions/v1/registro-web";
+const WA = "18097526806";
+/* LISTAS: iguales a supabase/functions/registro-web/validar.mjs (registro-check.js lo vigila) */
+const SERVICIOS = {
+  "Baño y peluquería": ["Baño", "Corte completo", "Corte higiénico", "Uñas y pulido", "Desenrede", "Deslanado", "Baño medicado"],
+  "Veterinaria": ["Consulta veterinaria", "Vacunas", "Desparasitación", "Análisis de laboratorio", "Ecografía", "Cura de heridas"],
+  "Farmacia y tienda": ["Antipulgas y garrapatas", "Alimento", "Accesorios"]
+};
+const CONDUCTA = ["Se pone nervioso con el secador", "Puede morder si le tocan las patas", "No se lleva bien con otros perros",
+  "Necesita bozal con extraños", "Se orina cuando se emociona o se asusta", "Prefiere que lo atiendan en el suelo"];
+const CONOCIO = ["Instagram", "Google", "TikTok", "Recomendación de un amigo/familiar", "Pasé por el local", "Ya soy cliente", "Otro"];
+const VACUNAS = ["Sí, todas al día", "Pendientes", "No", "No sé"];
+const MAX_MASCOTAS = 10;
+/* FIN LISTAS */
+// Escritas como las reconoce el software para calcular cada cuánto le toca baño.
+const RAZAS = {
+  Perro: ["Akita", "American Bully", "Beagle", "Bichón Frisé", "Border Collie", "Boston Terrier", "Boxer", "Bulldog Francés", "Bulldog Inglés", "Cane Corso",
+    "Cavapoo", "Chihuahua", "Chihuahua mariposa", "Chow Chow", "Cocker Spaniel", "Dálmata", "Doberman", "Golden Retriever", "Goldendoodle", "Havanés", "Husky Siberiano",
+    "Jack Russell", "Labrador", "Lhasa Apso", "Maltés", "Maltipoo", "Pastor Alemán", "Pastor Belga", "Pekinés", "Pinscher miniatura", "Pitbull", "Pomerania",
+    "Poodle", "Pug", "Rottweiler", "Salchicha (Dachshund)", "Samoyedo", "Schnauzer", "Shar Pei", "Shih Tzu", "Shihpoo", "Westie", "Yorkie", "Yorkiepoo"],
+  Gato: ["Angora", "Bengalí", "Británico de pelo corto", "Maine Coon", "Persa", "Ragdoll", "Siamés", "Sphynx"],
+  Conejo: ["Belier", "Cabeza de león", "Enano holandés", "Rex"]
+};
+const APODOS = { "shitzu": "shih tzu", "shit zu": "shih tzu", "chitzu": "shih tzu", "chisu": "shih tzu", "shitsu": "shih tzu", "puddle": "poodle", "podle": "poodle", "poddle": "poodle", "caniche": "poodle",
+  "yorkshire": "yorkie", "yorki": "yorkie", "pequines": "pekines", "pomeranian": "pomerania", "cocki": "cocker", "coker": "cocker", "salchicha": "salchicha", "pit bull": "pitbull", "shipoo": "shihpoo", "shih poo": "shihpoo" };
+const TAMANOS = [["pequeno", "Pequeño", "menos de 22 lb"], ["mediano", "Mediano", "22 a 55 lb"], ["grande", "Grande", "más de 55 lb"]];
+const TERMINOS = ["Eres el propietario o tutor legal de las mascotas.", "La información proporcionada es verídica.",
+  "Autorizas a PetColinas a brindar los servicios solicitados.", "En caso de emergencia médica, autorizas al equipo veterinario a tomar las medidas necesarias.",
+  "PetColinas no se hace responsable por condiciones preexistentes no informadas."];
+
+const $ = (id) => document.getElementById(id);
+const app = $("app");
+const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const lista = (a) => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + (/^h?i(?!e)/.test(norm(a[a.length - 1])) ? " e " : " y ") + a[a.length - 1];
+const uuid = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join(""); return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-"); };
+const mascotaNueva = () => ({ id: "m" + uuid().slice(0, 8), nombre: "", especie: "", raza: "", tamano: "", peso: "", sexo: "", edad: { modo: "edad", n: "", unidad: "años", fecha: "" },
+  esterilizado: "", vacunas: "", servicios: [], salud: "", alergias: "", condiciones: "", medicamentos: "", color: "", veterinarioexterno: "", conducta: [], observaciones: "", mas: false });
+const nuevo = () => { const m = mascotaNueva(); return { paso: 1, dueno: { nombre: "", telefono: "", emergencia: "", email: "", direccion: "", conocio: "" }, mascotas: [m], abierta: m.id, fotos: "", acepta: false, envio: uuid(), t0: Date.now() }; };
+
+// Borrador solo en esta pestaña y por 30 minutos: en una tableta del local no debe
+// quedar a la vista lo que escribió el cliente anterior.
+let S = nuevo();
+try { const g = JSON.parse(sessionStorage.getItem("registro") || "null"); if (g && Date.now() - g.t < 18e5) S = g.S; } catch (e) {}
+const guardar = () => { try { sessionStorage.setItem("registro", JSON.stringify({ t: Date.now(), S })); } catch (e) {} };
+let errores = {}, enviando = false, falloEnvio = "";
+
+// Todo se arma con nodos y textContent: lo que escribe el cliente nunca se vuelve HTML.
+function E(tag, props, ...hijos) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "value" || k === "checked" || k === "disabled") n[k] = v;
+    else n.setAttribute(k === "cls" ? "class" : k, v === true ? "" : v);
+  }
+  n.append(...hijos.flat(9).filter((h) => h != null && h !== false && h !== ""));
+  return n;
+}
+const op = () => E("span", { cls: "op" }, " (opcional)");
+function campo(id, rotulo, control, o = {}) {
+  const grupo = o.grupo, err = errores[id];
+  if (err && !grupo) { control.setAttribute("aria-invalid", "true"); control.setAttribute("aria-describedby", "e-" + id); }
+  return E(grupo ? "fieldset" : "div", { cls: "campo" + (err ? " mal" : ""), id: "c-" + id },
+    grupo ? E("legend", {}, rotulo, o.opcional && op()) : E("label", { for: id }, rotulo, o.opcional && op()),
+    o.ayuda && E("p", { cls: "ayuda" }, o.ayuda), control, err && E("p", { cls: "error", id: "e-" + id, role: "alert" }, err));
+}
+function texto(id, obj, k, o = {}) {
+  return E(o.largo ? "textarea" : "input", { id, type: o.largo ? null : o.tipo || "text", value: obj[k] || "", maxlength: o.max || 120, placeholder: o.ej, inputmode: o.modo,
+    autocomplete: o.auto || "off", autocapitalize: o.mayus, max: o.tope, oninput: (e) => { obj[k] = e.target.value; o.al && o.al(e.target.value); guardar(); } });
+}
+// Botones de una sola opción (o de varias, si el valor es una lista).
+function opciones(id, obj, k, items, o = {}) {
+  const multi = Array.isArray(obj[k]);
+  return E("div", { cls: o.tres ? "tres" : "fichas" }, items.map((it, i) => {
+    const [v, t, sub] = Array.isArray(it) ? it : [it, it];
+    return E("button", { type: "button", cls: "ficha", id: id + "-" + (o.desde || "") + i, "aria-pressed": String(multi ? obj[k].includes(v) : obj[k] === v),
+      onclick: () => { if (multi) obj[k] = obj[k].includes(v) ? obj[k].filter((x) => x !== v) : [...obj[k], v]; else obj[k] = obj[k] === v && o.quitable ? "" : v;
+        delete errores[id]; o.al && o.al(v); pintar(); } }, t, sub && E("small", {}, sub));
+  }));
+}
+
+function paso1() {
+  const d = S.dueno;
+  return [E("h2", {}, "Tus datos"),
+    campo("nombre", "Nombre y apellido", texto("nombre", d, "nombre", { auto: "name", mayus: "words", max: 80 })),
+    campo("telefono", "WhatsApp", texto("telefono", d, "telefono", { tipo: "tel", auto: "tel", modo: "tel", ej: "809-555-1234", max: 20 })),
+    campo("emergencia", "Contacto de emergencia", texto("emergencia", d, "emergencia", { max: 100, ej: "Ana, 829-555-1234" }), { ayuda: "Nombre y teléfono de otra persona a quien podamos llamar." }),
+    campo("email", "Correo electrónico", texto("email", d, "email", { tipo: "email", auto: "email", modo: "email", mayus: "none" }), { opcional: true }),
+    campo("direccion", "Sector y ciudad donde vives", texto("direccion", d, "direccion", { max: 160 }), { opcional: true }),
+    campo("conocio", "¿Cómo nos conociste?", opciones("conocio", d, "conocio", CONOCIO, { quitable: true }), { grupo: true, opcional: true }),
+    E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "sigue", onclick: () => avanzar(2) }, "Seguir con mis mascotas"))];
+}
+
+const describir = (m) => [m.especie === "Otro" ? m.raza : [m.especie, m.raza].filter(Boolean).join(", "), m.servicios.length ? "Quiere " + lista(m.servicios).toLowerCase() : ""].filter(Boolean).join(". ");
+function selectorRaza(m) {
+  const id = "raza-" + m.id, caja = E("div", { cls: "sugerencias", hidden: true });
+  const elegir = (v) => { m.raza = v; pintar(id); };
+  const buscar = (t) => {
+    let q = norm(t); for (const [a, b] of Object.entries(APODOS)) if (q.includes(a)) { q = b; break; }
+    const hay = q.length < 2 ? [] : (RAZAS[m.especie] || []).filter((r) => norm(r).includes(q)).slice(0, 6);
+    caja.replaceChildren(...hay.map((r) => E("button", { type: "button", onclick: () => elegir(r) }, r)));
+    caja.hidden = !hay.length || (hay.length === 1 && norm(hay[0]) === norm(t));
+  };
+  return E("div", {}, texto(id, m, "raza", { ej: "Escribe y elige de la lista", max: 60, mayus: "words", al: buscar }), caja,
+    E("div", { cls: "fichas", style: "margin-top:8px" }, ["Mestizo", "No sé la raza"].map((r, i) => E("button", { type: "button", cls: "ficha", id: id + "-r" + i, "aria-pressed": String(m.raza === r), onclick: () => elegir(m.raza === r ? "" : r) }, r))));
+}
+function formMascota(m, i) {
+  const k = (c) => c + "-" + m.id, quien = m.nombre.trim() || "tu mascota", otras = S.mascotas.filter((x) => x !== m && x.servicios.length);
+  const peso = (v) => { const n = parseFloat(String(v).replace(",", ".")); if (n > 0) { m.tamano = n < 22 ? "pequeno" : n <= 55 ? "mediano" : "grande"; TAMANOS.forEach(([t], j) => $(k("tamano") + "-" + j).setAttribute("aria-pressed", String(t === m.tamano))); } };
+  return E("section", { cls: "mascota", id: m.id, "aria-label": "Mascota " + (i + 1) },
+    E("h3", {}, S.mascotas.length > 1 ? "Mascota " + (i + 1) : "Tu mascota"),
+    campo(k("nombre"), "Nombre", texto(k("nombre"), m, "nombre", { max: 40, mayus: "words" })),
+    campo(k("especie"), "¿Qué animal es?", opciones(k("especie"), m, "especie", ["Perro", "Gato", "Conejo", ["Otro", "Otro animal"]], { al: () => { m.raza = ""; } }), { grupo: true }),
+    m.especie && (m.especie === "Otro" ? campo(k("raza"), "¿Cuál?", texto(k("raza"), m, "raza", { max: 60 })) : campo(k("raza"), "Raza", selectorRaza(m))),
+    m.especie === "Perro" && campo(k("tamano"), "Tamaño", opciones(k("tamano"), m, "tamano", TAMANOS, { tres: true }), { grupo: true }),
+    m.especie && campo(k("peso"), "Peso en libras", texto(k("peso"), m, "peso", { modo: "decimal", max: 6, ej: "Ej.: 12", al: m.especie === "Perro" ? peso : null }), { opcional: true }),
+    campo(k("sexo"), "Sexo", opciones(k("sexo"), m, "sexo", ["Hembra", "Macho"]), { grupo: true }),
+    campo(k("edad"), "Edad", E("div", {}, opciones(k("edad"), m.edad, "modo", [["edad", "Sé la edad"], ["fecha", "Sé la fecha"], ["nose", "No sé"]]),
+      m.edad.modo === "edad" && E("div", { cls: "fila" },
+        texto(k("edadn"), m.edad, "n", { modo: "numeric", max: 2, ej: "Ej.: 3" }),
+        E("select", { id: k("edadu"), "aria-label": "Semanas, meses o años", onchange: (e) => { m.edad.unidad = e.target.value; guardar(); } }, ["semanas", "meses", "años"].map((u) => { const o = E("option", { value: u }, u); if (u === m.edad.unidad) o.setAttribute("selected", ""); return o; }))),
+      m.edad.modo === "fecha" && E("div", { style: "margin-top:8px" }, texto(k("edadf"), m.edad, "fecha", { tipo: "date", tope: hoy() }))), { grupo: true }),
+    campo(k("esterilizado"), m.sexo === "Hembra" ? "¿Está esterilizada?" : m.sexo === "Macho" ? "¿Está castrado?" : "¿Está castrado o esterilizada?", opciones(k("esterilizado"), m, "esterilizado", [["si", "Sí"], ["no", "No"], ["nose", "No sé"]], { quitable: true }), { grupo: true, opcional: true }),
+    campo(k("vacunas"), "¿Tiene las vacunas al día?", opciones(k("vacunas"), m, "vacunas", VACUNAS, { quitable: true }), { grupo: true, opcional: true }),
+    E("div", { cls: "campo", id: "c-" + k("servicios") }, E("h3", {}, "¿Qué servicios te gustaría para " + quien + "?"), E("p", { cls: "ayuda", style: "margin:2px 0 0" }, "Elige todos los que quieras."),
+      otras.length > 0 && !m.servicios.length && E("button", { type: "button", cls: "enlace", onclick: () => { m.servicios = [...otras[0].servicios]; pintar(); } }, "Lo mismo que " + (otras[0].nombre.trim() || "la otra")),
+      Object.entries(SERVICIOS).map(([g, items], j) => [E("p", { cls: "grupo" }, g), opciones(k("servicios"), m, "servicios", items, { desde: j + "-" })])),
+    campo(k("salud"), "¿Tiene alergias, alguna condición o toma medicamentos?", E("div", {}, opciones(k("salud"), m, "salud", [["no", "No"], ["si", "Sí"]], { al: (v) => { if (v === "no") m.alergias = m.condiciones = m.medicamentos = ""; } }),
+      m.salud === "si" && [["alergias", "Alergias"], ["condiciones", "Condiciones de salud"], ["medicamentos", "Medicamentos que toma"]].map(([c, t]) => campo(k(c), t, texto(k(c), m, c, { max: 200 }), { opcional: true }))), { grupo: true }),
+    m.mas ? [campo(k("conducta"), "¿Algo que debamos saber al atender a " + quien + "?", opciones(k("conducta"), m, "conducta", CONDUCTA), { grupo: true, opcional: true }),
+      campo(k("observaciones"), "Otra observación", texto(k("observaciones"), m, "observaciones", { largo: true, max: 300 }), { opcional: true }),
+      campo(k("color"), "Color o señas", texto(k("color"), m, "color", { max: 80 }), { opcional: true }),
+      campo(k("vet"), "Otro veterinario que lo atienda", texto(k("vet"), m, "veterinarioexterno", { max: 120 }), { opcional: true })]
+      : E("p", { style: "margin-top:14px" }, E("button", { type: "button", cls: "enlace", id: k("mas"), onclick: () => { m.mas = true; pintar("c-" + k("conducta")); } }, "Agregar carácter, color u observaciones")),
+    S.mascotas.length > 1 && E("button", { type: "button", cls: "enlace quitar", onclick: () => quitar(m) }, "Quitar a " + quien));
+}
+function quitar(m) { S.mascotas = S.mascotas.filter((x) => x !== m); if (S.abierta === m.id) S.abierta = S.mascotas.length === 1 ? S.mascotas[0].id : ""; pintar(); }
+function abrir(m) { const a = S.mascotas.find((x) => x.id === S.abierta); if (a && a !== m && !revisarMascota(a)) return pintarError(); errores = {}; S.abierta = m.id; pintar(m.id); }
+function paso2() {
+  return [E("h2", {}, S.mascotas.length > 1 ? "Tus " + S.mascotas.length + " mascotas" : "Tus mascotas"),
+    E("p", { style: "margin-top:6px" }, S.mascotas.length > 1 ? "Van todas juntas en este registro." : "¿Tienes más de una? Llena la primera y agrega las demás abajo."),
+    S.mascotas.map((m, i) => m.id === S.abierta ? formMascota(m, i) : E("section", { cls: "mascota cerrada", id: m.id },
+      E("div", {}, E("h3", {}, m.nombre), E("p", {}, describir(m))), E("button", { type: "button", cls: "enlace", "aria-label": "Editar a " + m.nombre, onclick: () => abrir(m) }, "Editar"))),
+    S.mascotas.length < MAX_MASCOTAS && E("button", { type: "button", cls: "boton otra", id: "otra", onclick: () => { const m = mascotaNueva(); const a = S.mascotas.find((x) => x.id === S.abierta);
+      if (a && !revisarMascota(a)) return pintarError(); errores = {}; S.mascotas.push(m); S.abierta = m.id; pintar(m.id); } }, "Agregar otra mascota"),
+    E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "sigue", onclick: () => avanzar(3) }, "Revisar y enviar"), E("button", { type: "button", cls: "enlace", onclick: () => ir(1) }, "Volver a mis datos"))];
+}
+function paso3() {
+  const d = S.dueno, varias = S.mascotas.length > 1;
+  return [E("h2", {}, "Revisa y envía"),
+    E("div", { cls: "resumen", style: "margin-top:16px" }, E("h3", {}, d.nombre), E("p", {}, d.telefono), E("button", { type: "button", cls: "enlace", onclick: () => ir(1) }, "Corregir mis datos")),
+    S.mascotas.map((m) => E("div", { cls: "resumen" }, E("h3", {}, m.nombre), E("p", {}, describir(m)), E("button", { type: "button", cls: "enlace", onclick: () => { S.abierta = m.id; ir(2, m.id); } }, "Corregir los datos de " + m.nombre))),
+    campo("fotos", "¿Nos autorizas a publicar fotos de tu" + (varias ? "s mascotas" : " mascota") + " en redes sociales?", opciones("fotos", S, "fotos", [["si", "Sí, autorizo"], ["no", "No autorizo"]]), { grupo: true, ayuda: "Nunca compartimos tus datos personales." }),
+    E("div", { cls: "terminos", id: "c-acepta" }, E("p", { style: "font-weight:800" }, "Al enviar confirmas que:"), E("ol", {}, TERMINOS.map((t) => E("li", {}, t))),
+      E("label", { cls: "marca", for: "acepta" }, E("input", { type: "checkbox", id: "acepta", checked: S.acepta, onchange: (e) => { S.acepta = e.target.checked; guardar(); } }), "He leído y acepto los términos de servicio de PetColinas"),
+      errores.acepta && E("p", { cls: "error", role: "alert" }, errores.acepta)),
+    E("div", { cls: "trampa", "aria-hidden": "true" }, E("input", { type: "text", id: "referencia", name: "ref_interna_x", tabindex: "-1", autocomplete: "off" })),
+    falloEnvio && E("div", { cls: "aviso", role: "alert" }, falloEnvio),
+    E("div", { cls: "pie" }, E("button", { type: "button", cls: "boton", id: "enviar", disabled: enviando, onclick: enviar }, enviando ? "Enviando…" : "Enviar registro"),
+      falloEnvio && E("a", { cls: "boton wa", href: enlaceWA() }, "Escribir por WhatsApp"),
+      E("button", { type: "button", cls: "enlace", onclick: () => ir(2) }, "Volver a mis mascotas"))];
+}
+function enlaceWA() {
+  const quiere = S.mascotas.filter((m) => m.servicios.length).map((m) => m.nombre.trim() + ": " + lista(m.servicios).toLowerCase());
+  return "https://wa.me/" + WA + "?text=" + encodeURIComponent("Hola, soy " + S.dueno.nombre.trim() + ". " + (falloEnvio ? "Quiero registrar a " : "Acabo de registrar a ") + lista(S.mascotas.map((m) => m.nombre.trim())) + "." +
+    (quiere.length ? "\nMe interesa:\n" + quiere.join("\n") : "") + "\n¿Cuándo puedo ir?");
+}
+function final() {
+  const n = S.mascotas.map((m) => m.nombre.trim());
+  return [E("div", { cls: "listo" }, E("h2", {}, "Gracias, " + S.dueno.nombre.trim().split(/\s+/)[0]), E("p", {}, "Recibimos el registro de " + lista(n) + ". En breve el equipo de PetColinas te contactará para confirmar tu cita."),
+    E("a", { cls: "boton wa", href: enlaceWA() }, "Pedir mi cita por WhatsApp"), E("p", {}, E("button", { type: "button", cls: "enlace", onclick: () => { S = nuevo(); try { sessionStorage.removeItem("registro"); } catch (e) {} pintar(); scrollTo(0, 0); } }, "Hacer otro registro")))];
+}
+
+function hoy() { return new Date().toLocaleDateString("en-CA", { timeZone: "America/Santo_Domingo" }); }
+function revisarDueno() {
+  const d = S.dueno, dig = d.telefono.replace(/\D/g, ""); errores = {};
+  if (!/\p{L}\S*\s+\S*\p{L}/u.test(d.nombre.trim())) errores.nombre = "Escribe tu nombre y tu apellido.";
+  if (!(dig.length === 10 || (dig.length === 11 && dig[0] === "1") || (d.telefono.trim()[0] === "+" && dig.length >= 8))) errores.telefono = "Son 10 dígitos, por ejemplo 809-555-1234.";
+  if (!d.emergencia.trim()) errores.emergencia = "Escribe a quién llamamos en una emergencia.";
+  if (d.email.trim() && !/^[^\s@,]+@[^\s@,]+\.[^\s@,.]+$/.test(d.email.trim())) errores.email = "Revisa el correo, por ejemplo ana@gmail.com.";
+  return !Object.keys(errores).length;
+}
+function revisarMascota(m) {
+  const k = (c) => c + "-" + m.id, q = m.nombre.trim(); errores = {};
+  if (!/\p{L}/u.test(q)) errores[k("nombre")] = "Escribe su nombre.";
+  else if (S.mascotas.some((x) => x !== m && norm(x.nombre) === norm(q))) errores[k("nombre")] = "Ya pusiste una mascota con ese nombre. Agrégale algo que la distinga.";
+  if (!m.especie) errores[k("especie")] = "Elige qué animal es.";
+  else if (!m.raza.trim()) errores[k("raza")] = m.especie === "Otro" ? "Escribe qué animal es." : "Escribe la raza, o toca Mestizo o No sé la raza.";
+  if (m.especie === "Perro" && !m.tamano) errores[k("tamano")] = "Elige el tamaño más parecido.";
+  if (!m.sexo) errores[k("sexo")] = "Elige hembra o macho.";
+  if (m.edad.modo === "edad" && !(/^\d{1,2}$/.test(m.edad.n.trim()) && +m.edad.n > 0 && (m.edad.unidad !== "años" || +m.edad.n <= 40))) errores[k("edad")] = "Escribe la edad en números, o toca No sé.";
+  if (m.edad.modo === "fecha" && !(m.edad.fecha && m.edad.fecha <= hoy())) errores[k("edad")] = "Pon la fecha de nacimiento, o toca Sé la edad.";
+  if (!m.salud) errores[k("salud")] = "Responde sí o no: es importante para atenderlo bien.";
+  return !Object.keys(errores).length;
+}
+function avanzar(p) {
+  if (p === 2 && !revisarDueno()) return pintarError();
+  if (p === 3) for (const m of S.mascotas) if (!revisarMascota(m)) { S.abierta = m.id; return pintarError(); }
+  ir(p);
+}
+// Si vuelve atrás a corregir algo, el próximo envío es otro (el mismo número no se guarda dos veces).
+function ir(p, foco) { errores = {}; falloEnvio = ""; S.envio = uuid(); S.paso = p; pintar(foco); if (!foco) scrollTo({ top: Math.max(0, app.offsetTop - 8) }); }
+function pintarError() { pintar(); const c = $("c-" + Object.keys(errores)[0]); if (c) { c.scrollIntoView({ block: "center" }); const i = c.querySelector("input,button,select,textarea"); if (i) i.focus({ preventScroll: true }); } }
+function pintar(foco) {
+  const activo = document.activeElement && document.activeElement.id; guardar();
+  const pasos = ["Tus datos", "Tus mascotas", "Enviar"];
+  app.replaceChildren(...[S.paso < 4 && E("ol", { cls: "pasos" }, pasos.map((t, i) => E("li", { cls: S.paso === i + 1 ? "aqui" : S.paso > i + 1 ? "hecho" : "", "aria-current": S.paso === i + 1 ? "step" : null }, t))),
+    [null, paso1, paso2, paso3, final][S.paso]()].flat(9).filter(Boolean));
+  if (foco && $(foco)) $(foco).scrollIntoView({ block: foco.startsWith("raza") ? "nearest" : "start" });
+  else if (activo && $(activo)) $(activo).focus({ preventScroll: true });
+}
+
+function cuerpo() {
+  return { envio: S.envio, ms: Date.now() - S.t0, referencia: ($("referencia") || {}).value || "", acepta: S.acepta, fotos: S.fotos, dueno: S.dueno,
+    mascotas: S.mascotas.map(({ id, mas, salud, ...m }) => ({ ...m, raza: m.raza === "No sé la raza" ? "" : m.raza })) };
+}
+async function mandar(datos) {
+  const corte = new AbortController(), reloj = setTimeout(() => corte.abort(), 25000);
+  const r = await fetch(FUNCION, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos), credentials: "omit", signal: corte.signal }).finally(() => clearTimeout(reloj));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error(j.error || "");
+}
+async function enviar() {
+  if (enviando) return;
+  errores = {};
+  if (!S.fotos) errores.fotos = "Elige una de las dos.";
+  if (!S.acepta) errores.acepta = "Marca la casilla para poder enviarlo.";
+  if (Object.keys(errores).length) return pintarError();
+  const datos = cuerpo(); enviando = true; falloEnvio = ""; pintar();
+  try { await (window.PC_PRUEBA ? window.PC_PRUEBA(datos) : mandar(datos)); S.paso = 4; }
+  catch (e) { falloEnvio = (e && e.name === "Error" && e.message) || "No se pudo enviar. Revisa tu conexión y toca Enviar otra vez: no se pierde lo que escribiste."; }
+  enviando = false; pintar(); if (S.paso === 4) { try { sessionStorage.removeItem("registro"); } catch (e) {} scrollTo({ top: Math.max(0, app.offsetTop - 8) }); }
+}
+pintar();
+}
+</script>
+</body>
+</html>

@@ -12,13 +12,13 @@ on:
     # Tambien cuando cambian las propias comprobaciones o el sello de version:
     # si solo se vigila index.html, se puede romper render-check.js y pasar
     # limpio, y entonces la guardia deja de guardar sin que nadie se entere.
-    paths: ['index.html', 'version.txt', '.github/scripts/**', '.github/workflows/validate-app.yml']
+    paths: ['index.html', 'version.txt', 'registro/**', 'supabase/functions/registro-web/**', '.github/scripts/**', '.github/workflows/validate-app.yml']
   push:
     branches: [main]
     # Tambien cuando cambian las propias comprobaciones o el sello de version:
     # si solo se vigila index.html, se puede romper render-check.js y pasar
     # limpio, y entonces la guardia deja de guardar sin que nadie se entere.
-    paths: ['index.html', 'version.txt', '.github/scripts/**', '.github/workflows/validate-app.yml']
+    paths: ['index.html', 'version.txt', 'registro/**', 'supabase/functions/registro-web/**', '.github/scripts/**', '.github/workflows/validate-app.yml']
 
 jobs:
   validar:
@@ -30,3 +30,6 @@ jobs:
 
       - name: Renderizar las vistas principales
         run: node .github/scripts/render-check.js
+
+      - name: Formulario publico de registro
+        run: node .github/scripts/registro-check.js

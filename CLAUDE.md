@@ -158,6 +158,28 @@ PENDIENTE DE VICTOR en este modulo:
   1 en agosto, 0 en septiembre y 26 en octubre. Ya se esta anotando; sostenerlo.
   El flujo de caja solo puede ser tan cierto como lo que se anote.
 
+## FORMULARIO WEB DE INGRESO (M47, 30 dic 2026, Victor) — EN PRUEBA hasta su si
+Reemplaza al formulario de Google. Pagina publica APARTE del panel (`registro/index.html`, sin llaves
+ni enlaces al panel), propuesta en https://petcolinas-registro.pages.dev (Cloudflare Pages, otra
+direccion a proposito: quien recorte el enlace no cae en la pantalla de entrada del panel).
+- Camino: pagina -> Edge Function `registro-web` (publica, sin JWT) -> `pc_registro_web_guardar`
+  (solo service_role). La funcion solo AGREGA y contesta lo mismo exista o no el cliente. Si cambia
+  la direccion de la pagina hay que cambiar `ORIGENES` en la funcion.
+- Hasta 10 mascotas por envio, todo o nada, cada una con su ficha. Mascota que ya tiene ficha (mismo
+  telefono y nombre): se llena SOLO lo vacio, se agrega una nota y sale un aviso en pc_avisos.
+- Servicios de interes van en notas como "Servicio: ..." (lo lee la bandeja Inscripciones). Las listas
+  estan en la pagina Y en `validar.mjs`: `registro-check.js` falla si se separan.
+- Topes: 20 envios por hora por conexion, 5 al dia por telefono, 150 al dia en total.
+- `validar.mjs` quita < > | y las marcas "Guardado en CRM"/"Notificacion archivada": un cliente que las
+  escribiera esconderia su registro o meteria HTML en el panel. No aflojarlo.
+HERMANOS: `mapaHermanos`/`hermanosDe` = fichas con el mismo telefono (10 digitos). Se calcula, no se
+guarda; sale en la ficha, la lista de Clientes, la vista del propietario e Inscripciones.
+FICHAS QUE SE DUPLICABAN AL EDITAR: el CRM creia "virtual" toda ficha con id >= 90000 (todas las del
+formulario): al ponerle el dueño creaba otra. Ahora manda la marca `_deVenta`. La fusion de repetidas
+sigue usando el id (pendiente: hoy no borra ni pasa datos de las del formulario).
+GOOGLE: cada envio entraba DOS veces (dos Apps Script a la vez, milisegundos de diferencia). Al apagarlo,
+quitar la politica anon `"pc_clientes insert formulario web"` (cierra M4).
+
 ## HEMOGRAMAS (M21, cambiado el 24 dic 2026)
 Evolucion del paciente -> "Resultados de laboratorio" -> "Convertir a formato PetColinas".
 REGLA NUEVA DE VICTOR (24 dic 2026, reemplaza la de oct): "como el cliente no maneja tan bien esa
