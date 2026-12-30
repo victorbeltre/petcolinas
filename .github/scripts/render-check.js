@@ -122,6 +122,61 @@ function render(nombre, comp, props, prep, debeContener) {
   if (/undefined|NaN|\[object/.test(h)) mal("sale undefined/NaN en lo impreso");
 })();
 
+// Quien vendio cada renglon (Victor, 30 dic 2026): en una factura mixta el servicio sale
+// solo y cada producto lo pregunta; el 5% va a quien vendio ESE renglon. Lo viejo no cambia.
+(() => {
+  const mal = (m) => errores.push("Vendedor por renglon: " + m);
+  const js = (x) => JSON.stringify(x);
+  const opts = { tarifasGrooming: [{ nombre: "Baño pequeño" }], tarifasVet: [{ nombre: "Consulta" }, { nombre: "Ivermectina" }], inventario: [{ id: 7, nombre: "Collar rojo" }] };
+  const regla = enVM("reglaVendedor");
+  [[{ nombre: "Baño pequeño", area: "grooming" }, { fijo: "Alexander" }], [{ nombre: "Consulta", area: "veterinaria" }, { fijo: "Naylan" }],
+   [{ nombre: "2x Ivermectina" }, { fijo: "Naylan" }], [{ nombre: "Collar rojo", area: "farmacia", prodId: 7 }, { pide: true }],
+   [{ nombre: "Collar rojo", area: "grooming" }, { pide: true }], [{ nombre: "Peine escrito a mano" }, { pide: true }],
+   [{ nombre: "Procedimiento raro", area: "veterinaria" }, { sugerido: "Naylan" }], [{ nombre: "Pro Omega (muestra de regalo)", area: "farmacia" }, {}],
+   [{ nombre: "Envio", area: "farmacia" }, {}], [{ nombre: "Diferencia de pago" }, {}], [{ nombre: "" }, {}]]
+    .forEach(([l, r]) => { if (js(regla(l, opts)) !== js(r)) mal(`"${l.nombre}" (${l.area || "sin area"}) debe dar ${js(r)} y da ${js(regla(l, opts))}`); });
+  const falta = enVM("sinVendedor");
+  if (falta([{ nombre: "Baño pequeño", area: "grooming" }, { nombre: "Collar rojo", area: "farmacia" }, { nombre: "Peine", area: "farmacia", vendidoPor: "Laura" }], opts).length !== 1) mal("solo debe faltar el producto sin vendedor");
+  if (falta([{ nombre: "Collar rojo", area: "farmacia", vendidoAntes: "" }], opts).length) mal("un producto que ya estaba guardado no se exige");
+  // Ventas guardadas: sin nadie anotado manda la venta entera; con renglones anotados, cada uno lo suyo.
+  const de = enVM("vendedorDeRenglon"), vieja = { recibidopor: "Aylein", items: [{ nombre: "Consulta" }, { nombre: "Collar rojo" }] };
+  if (de(vieja.items[1], vieja) !== "Aylein") mal("una venta vieja debe leerse con su vendedor de siempre");
+  const mixta = { recibidopor: "Alexander + Laura", items: [{ nombre: "Baño pequeño", vendidoPor: "Alexander" }, { nombre: "Collar rojo", vendidoPor: "Laura" }, { nombre: "Pro Omega (muestra de regalo)" }] };
+  if (de(mixta.items[1], mixta) !== "Laura" || de(mixta.items[2], mixta) !== "") mal("en una venta mixta cada renglon lleva el suyo y el regalo ninguno");
+  // Editar: sin tocar vendedores la venta queda igual; al cambiar uno, los demas conservan el suyo.
+  const editar = enVM("itemsParaEditar"), anotar = enVM("anotarVendedores");
+  const igual = anotar(editar(vieja), vieja.recibidopor);
+  if (js(igual) !== js({ items: vieja.items, recibidopor: "Aylein" })) mal("editar una venta vieja sin tocar vendedores la cambia: " + js(igual));
+  const uno = anotar(editar(vieja).map((it, i) => (i === 1 ? { ...it, vendidoPor: "Victor" } : it)), vieja.recibidopor);
+  if (uno.recibidopor !== "Aylein + Victor" || uno.items.map((i) => i.vendidoPor).join() !== "Aylein,Victor" || uno.items.some((i) => "vendidoAntes" in i)) mal("cambiar un vendedor movio los demas: " + js(uno));
+  if (js(anotar(editar(mixta), mixta.recibidopor)) !== js({ items: mixta.items, recibidopor: mixta.recibidopor })) mal("editar una venta mixta sin tocar vendedores la cambia");
+  // Nomina: cada producto al suyo, el servicio a quien tiene la tarifa. Cifras inventadas.
+  const tar = [{ empleado_id: "alexander", servicio: "Baño pequeño", comision: 10 }, { empleado_id: "naylan", servicio: "Consulta", comision: 20 }];
+  const inv = [{ id: 1, nombre: "Producto A", costo: 100 }, { id: 2, nombre: "Producto B", costo: 100 }, { id: 3, nombre: "Producto C", costo: 100 }];
+  const venta = { fecha: "2026-10-20", area: "grooming", recibidopor: "Alexander + Naylan + Laura", items: [
+    { nombre: "Baño pequeño", area: "grooming", precio: 500, subtotal: 500, vendidoPor: "Alexander" }, { nombre: "Consulta", area: "veterinaria", precio: 500, subtotal: 500, vendidoPor: "Naylan" },
+    { nombre: "Producto A", area: "farmacia", prodId: 1, precio: 200, subtotal: 200, vendidoPor: "Naylan" }, { nombre: "Producto B", area: "farmacia", prodId: 2, precio: 300, subtotal: 300, vendidoPor: "Alexander" },
+    { nombre: "Producto C", area: "farmacia", prodId: 3, precio: 900, subtotal: 900, vendidoPor: "Laura" }] };
+  const pagar = (v) => { const r = enVM("comisionesNominaPorTarifa")([v], tar, "2026-10-16", "2026-10-31", { inventario: inv, vendedores: [{ id: "alexander", clave: "alexander" }, { id: "naylan", clave: "naylan" }] }).porEmpleado; return ["alexander", "naylan", "laura"].map((k) => (r[k] ? r[k].total : 0)).join(); };
+  if (pagar(venta) !== "20,25,0") mal("comisiones de la factura mixta: esperaba 20,25,0 y da " + pagar(venta));
+  const deUno = { ...venta, recibidopor: "Naylan", items: venta.items.map(({ vendidoPor, ...it }) => it) };
+  if (pagar(deUno) !== "10,75,0") mal("una venta vieja debe pagar igual que antes (10,75,0) y da " + pagar(deUno));
+  // Pantallas de cada quien: solo su parte.
+  const parte = enVM("parteDeVendedor")({ ...venta, total: 2400 }, "Naylan Perez");
+  if (parte.total !== 700 || parte.items.length !== 2) mal("la parte de Naylan debe ser 700 y es " + parte.total);
+  if (enVM("parteDeVendedor")(vieja, "Aylein") !== vieja) mal("una venta de un solo vendedor no se parte");
+  // Leydeli (Victor, 30 dic 2026): no sale en ninguna lista para escoger, pero lo suyo se conserva.
+  const lista = enVM("VENDEDORES_PC").map(([n]) => n).join();
+  if (lista !== "Alexander,Naylan,Laura,Victor") mal("la lista de vendedores debe ser Alexander, Naylan, Laura y Victor, y es " + lista);
+  if (/value:\s*"(Leydeli|e3)"/.test(html)) mal("Leydeli volvio a una lista desplegable");
+  const pinta = (linea) => JSON.stringify(enVM("VendedorRenglon")({ linea, opts, onCambiar() {} }));
+  if (/Leydeli/.test(pinta({ nombre: "Collar rojo", area: "farmacia" }))) mal("un renglon nuevo no debe ofrecer a Leydeli");
+  const suya = { recibidopor: "Leydeli Aybar", items: [{ nombre: "Collar rojo", area: "farmacia" }, { nombre: "Consulta", area: "veterinaria" }] };
+  const abierta = editar(suya);
+  if (!/Leydeli Aybar/.test(pinta(abierta[0])) || !/Leydeli Aybar/.test(pinta({ ...abierta[0], vendidoPor: "Laura" }))) mal("una venta vieja de Leydeli debe seguir mostrando su nombre al corregirla");
+  if (js(anotar(abierta, suya.recibidopor)) !== js({ items: suya.items, recibidopor: "Leydeli Aybar" })) mal("abrir y guardar una venta de Leydeli la cambia");
+})();
+
 const propsFact = { ventas, setVentas() {}, deleteVenta() {}, clientes,
   tarifasGrooming: sandbox.TARIFAS_GROOMING, tarifasVet: sandbox.TARIFAS_VET, inventario: [] };
 
@@ -1193,9 +1248,71 @@ async function pruebaFotos() {
   } finally { sandbox.fetch = orig; }
 }
 
+// Cancelar una factura y volver a cobrarla (Victor, 30 dic 2026): el stock bajaba dos veces.
+async function pruebaCancelarFactura() {
+  const fallo = (m) => errores.push("cancelar factura: " + m);
+  const inv = [{ id: "10", nombre: "PetCalm pastilla", stock: 8 }, { id: "11", nombre: "Nexgard Spectra 3.6-7kg", stock: 0 }];
+  // 1) "2x": dos pastillas de 40 son 80, no 160, aunque la factura se abra y se guarde.
+  const lf = enVM("lineaFacturaDeVenta");
+  const de = (it) => { const r = lf(it); return [r.descripcion, r.cantidad, r.precio].join("|"); };
+  if (de({ nombre: "2x PetCalm pastilla", precio: 80, subtotal: 80, qty: 2, prodId: "10" }) !== "PetCalm pastilla|2|40") fallo("2 pastillas por 80 son 40 cada una: " + de({ nombre: "2x PetCalm pastilla", precio: 80, subtotal: 80, qty: 2 }));
+  if (de({ nombre: "PetCalm", precioUnit: 40, subtotal: 80, qty: 2 }) !== "PetCalm|2|40") fallo("la linea del portal ya trae precio por unidad");
+  const conDesc = lf({ nombre: "3x Champu", precio: 1000, subtotal: 900, descPct: 10, qty: 3 });
+  if (Math.round(conDesc.precio * 3 * 0.9) !== 900) fallo("con descuento el total no puede cambiar: " + JSON.stringify(conDesc));
+  if (de({ nombre: "Baño", precio: 800, subtotal: 720, descPct: 10 }) !== "Baño|1|800") fallo("una sola unidad conserva su precio y su descuento");
+  if (lf({ nombre: "2x PetCalm", precio: 80, qty: 2, prodId: "10" }).prodId !== "10") fallo("la linea debe conservar el producto exacto");
+  // 2) Cuanto se devuelve al cancelar.
+  const dev = enVM("lineasDevolucionVenta"), n = (v) => dev(v, inv).map((l) => l.prod.id + "x" + l.qty).join(",");
+  if (n({ fecha: "2026-12-24", items: [{ nombre: "2x PetCalm pastilla", area: "farmacia" }] }) !== "10x2") fallo("la cantidad escrita en el nombre tambien vuelve");
+  if (n({ fecha: "2026-12-24", area: "farmacia", servicio: "3x PetCalm pastilla" }) !== "10x3") fallo("una venta sin desglose (Mi Vitrina) tambien devuelve");
+  if (n({ fecha: "2026-10-01", items: [{ nombre: "PetCalm pastilla", qty: 1 }] }) !== "") fallo("antes del 26 oct facturar no descontaba: no se devuelve");
+  // 3) Lo que ya esta facturado y sin pagar.
+  const pend = enVM("pendientesConProducto"), v17 = { id: 1, fecha: "2026-12-17", cliente: "Luna Perez", formapago: "Pago pendiente", total: 1462, items: [{ nombre: "Nexgard Spectra 3.6-7kg", prodId: "11", qty: 1 }] };
+  const lin = [{ prod: inv[1], qty: 1 }];
+  if (pend("Luna", lin, [v17], "2026-12-01").length !== 1) fallo("debe reconocer que Luna es Luna Perez, con lo mismo sin pagar");
+  if (pend("Luna", lin, [{ ...v17, formapago: "Efectivo", formaPago: "Efectivo" }], "2026-12-01").length) fallo("si ya esta pagada no se avisa");
+  if (pend("Rocky", lin, [v17], "2026-12-01").length || pend("Luna", [{ prod: inv[0], qty: 1 }], [v17], "2026-12-01").length) fallo("otra mascota u otro producto no se avisa");
+  // 4) El stock solo vuelve por lo que se borro de verdad, y nunca pisa lo que otra caja movio.
+  let db = { "10": 8 }, enMedio = null, sinRed = false;
+  const orig = { supaFetch: sandbox.supaFetch, auditar: sandbox.auditar };
+  sandbox.auditar = () => {};
+  sandbox.supaFetch = async (t, m, body, q) => {
+    if (sinRed) return m === "GET" ? null : { error: 500 };
+    const id = decodeURIComponent(q.match(/id=eq\.([^&]+)/)[1]);
+    if (m === "GET") return id in db ? [{ id, stock: db[id] }] : [];
+    if (enMedio) { const f = enMedio; enMedio = null; f(); }
+    if (db[id] !== Number(q.match(/stock=eq\.(-?\d+)/)[1])) return [];
+    db[id] = body.stock; return [{ id }];
+  };
+  try {
+    const borrar = enVM("borrarVentasYDevolver"), v = { id: 5, fecha: "2026-12-24", items: [{ nombre: "2x PetCalm pastilla", prodId: "10", qty: 2 }] };
+    let r = await borrar([v], inv, async () => ({ borradas: 1 }));
+    if (db["10"] !== 10 || r.movs.length !== 1) fallo("cancelar devuelve 2: " + JSON.stringify(db));
+    r = await borrar([v], inv, async () => ({ borradas: 0 }));
+    if (db["10"] !== 10 || r.sinMover.length !== 1) fallo("cancelarla otra vez desde otro equipo no devuelve de mas: " + JSON.stringify(db));
+    r = await borrar([v], inv, async () => ({ borradas: null }));
+    if (db["10"] !== 10 || r.fallidas !== 1) fallo("si no se pudo borrar, el stock no se mueve");
+    r = await borrar([v], inv, () => undefined);
+    if (db["10"] !== 10 || !r.noPermitido) fallo("en el portal de la doctora no se borra ni se devuelve");
+    db = { "10": 8 }; enMedio = () => { db["10"] = 5; };   // otra caja vende 3 en el mismo instante
+    r = await enVM("devolverStockVenta")([{ prod: inv[0], qty: 2 }]);
+    if (db["10"] !== 7) fallo("devolver no puede borrar la venta de otra caja (8 - 3 + 2 = 7): " + db["10"]);
+    sinRed = true; r = await enVM("devolverStockVenta")([{ prod: inv[0], qty: 2 }]); sinRed = false;
+    if (r.movs.length || r.fallos.length !== 1) fallo("sin internet debe DECIR que no se devolvio");
+    db = { "10": 9 };
+    r = await enVM("guardarConteoStock")("10", 8, 6);
+    if (r.ok || r.ahora !== 9 || db["10"] !== 9) fallo("si el stock cambio mientras se contaba, no se pisa: " + JSON.stringify(r));
+  } finally { Object.assign(sandbox, orig); }
+  // 5) El aviso en pantalla: producto, lo que dice el sistema y cuantos hay.
+  render("ConfirmarStock", enVM("ConfirmarStock"), {}, (h) => {
+    h[0] = [{ motivo: "Se canceló la factura #1.", lineas: [{ id: "10", nombre: "PetCalm pastilla", texto: "Se devolvieron 2 unidades al inventario." }] }]; h[1] = { "10": 10 };
+  }, "El sistema dice: ");
+}
+
 (async () => {
 await pruebaStock();
 await pruebaFotos();
+await pruebaCancelarFactura();
 if (errores.length) {
   console.error("❌ Vistas que se romperían en pantalla:\n");
   errores.forEach((e) => console.error("  • " + e));

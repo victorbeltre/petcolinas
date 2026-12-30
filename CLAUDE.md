@@ -158,9 +158,9 @@ PENDIENTE DE VICTOR en este modulo:
   1 en agosto, 0 en septiembre y 26 en octubre. Ya se esta anotando; sostenerlo.
   El flujo de caja solo puede ser tan cierto como lo que se anote.
 
-## FORMULARIO WEB DE INGRESO (M47, 30 dic 2026, Victor) — EN PRUEBA hasta su si
+## FORMULARIO WEB DE INGRESO (M47, 30 dic 2026, Victor)
 Reemplaza al formulario de Google. Pagina publica APARTE del panel (`registro/index.html`, sin llaves
-ni enlaces al panel), propuesta en https://petcolinas-registro.pages.dev (Cloudflare Pages, otra
+ni enlaces al panel), en https://petcolinas-registro.pages.dev (Cloudflare Pages, otra
 direccion a proposito: quien recorte el enlace no cae en la pantalla de entrada del panel).
 - Camino: pagina -> Edge Function `registro-web` (publica, sin JWT) -> `pc_registro_web_guardar`
   (solo service_role). La funcion solo AGREGA y contesta lo mismo exista o no el cliente. Si cambia
@@ -306,8 +306,8 @@ portales y Mi Vitrina/Farmacia de la doctora. Todo pasa por `lineasStockVenta` +
   bloquearla impediria vender lo que esta en la mano.
 - Productos viejos con stock 0 que SI estan en el estante: hay que ponerles stock en
   Inventario antes de poder venderlos.
-- Pendiente (no hecho): borrar o editar una venta YA registrada en Ventas no devuelve
-  el stock.
+- Borrar o editar una venta o factura ya registrada SI devuelve el stock: ver "CANCELAR UNA
+  FACTURA Y EL STOCK".
 - Buscar producto al facturar (28 oct): `buscarEnInventario(inv, q)` = palabras clave en
   cualquier orden, sin acentos, en nombre/codigo/descripcion/categoria/proveedor, y SOLO lo
   que tiene stock (`{soloConStock:false}` para ver todo). La usan Ventas (catalogo y entrada
@@ -484,6 +484,31 @@ VENDIDO POR (24 dic 2026, Victor): en Ventas, con Veterinaria o Farmacia, "Vendi
 vacio y es OBLIGATORIO (Naylan, Alexander, Laura, Leydeli, Victor): a veces vende la doctora y a
 veces quien esta en caja. Se guarda en recibidopor; el 5% de los productos va a quien vendio (solo
 Naylan y Alexander ganan); los servicios siguen yendo a quien tiene la tarifa. "Cobrado por" es aparte.
+(Desde el 30 dic 2026 ese dato es por RENGLON: ver la seccion siguiente.)
+
+## QUIEN VENDIO CADA RENGLON (30 dic 2026, Victor)
+En una factura mixta cada renglon lleva su vendedor. Regla de Victor: grooming = Alexander,
+veterinaria = Dra. Naylan (los dos salen solos); pet shop = SE PREGUNTA (Alexander, Naylan, Laura,
+Victor: `VENDEDORES_PC`). Sin migracion: `items` es jsonb y la clave nueva es `items[i].vendidoPor`.
+- LEYDELI FUERA (Victor, 30 dic 2026): se quito de Vendido por, Cobrado por (Ventas) y Pagado por
+  (Gastos). Lo suyo NO se toca: sus ventas viejas se ven y calculan igual, y
+  al corregir una, su nombre sigue en ese renglon (`deAntes` en `VendedorRenglon`). render-check falla
+  si vuelve a una lista. Quien salga del equipo se quita igual: de las listas, nunca del historial.
+- `reglaVendedor` decide: servicio conocido = fijo; producto (farmacia o del inventario) = se
+  pregunta y sin respuesta NO se guarda (`sinVendedor`); renglon escrito a mano cobrado como
+  grooming/vet = sale puesto y se puede cambiar; muestra de regalo, envio y diferencia de pago = nadie.
+- `recibidopor` queda como RESUMEN ("Alexander + Naylan + Laura"). Leer el vendedor de un renglon
+  SIEMPRE con `vendedorDeRenglon(it, v)`, nunca con recibidopor a secas; las pantallas de una sola
+  persona usan `parteDeVendedor` (Mis servicios, Mi Vitrina, ranking, Mis comisiones).
+- Nomina: el 5% de cada producto va a quien vendio ESE renglon. Tarifas, porcentajes y
+  `realizadoPor` (quien cubrio) no cambian. Venta vieja sin `vendidoPor` = se lee y paga como antes.
+- Editar: los renglones guardados traen `vendidoAntes` (temporal, no se guarda) y no se exige
+  recordar quien vendio lo viejo; si se cambia uno, `anotarVendedores` conserva el de los demas.
+- Donde se pregunta: Ventas (nueva y editar), Facturas (nueva y editar), Facturar de los portales
+  (nueva y corregir) y "Convertir en venta" de Cotizaciones. Se quito el "Vendido por" / "Atendido
+  por" unico de esas pantallas. La factura del cliente no muestra vendedores.
+- Arreglado de paso: abrir "Editar venta" desde la alerta del Dashboard cargaba la venta sin
+  renglones y al guardar los borraba.
 
 ## PLAN PREVENTIVO ANUAL Y "¿COMO SIGUIO?" (M46, 27 dic 2026, idea de un reel que mando Victor)
 En 2026, 75 de 96 mascotas de veterinaria vinieron UNA sola vez. Dos piezas para que vuelvan:
@@ -564,6 +589,29 @@ shih tzu, yorkie, maltes, mezclas -poo, cocker, schnauzer...) 21 dias; doble cap
 pomerania, chow...) 35; pelo corto (chihuahua, pug, bulldog, pitbull...) 42; sin raza o mestizo, por
 tamaño (pequeño 28, mediano 35, grande 42); sin nada, 28. El WhatsApp le explica al dueño que la
 fecha sale de la raza/tamaño (`motivo`). Costumbre de peluqueria, no guia veterinaria.
+
+## CANCELAR UNA FACTURA Y EL STOCK (30 dic 2026, Victor)
+Victor: se factura una pastilla, el cliente no paga, se cancela, al otro dia paga y se le cobra otra
+vez, y el stock baja al doble. Causas comprobadas en los datos (cancelar SI devolvia desde el 10 nov):
+- Se facturaba de nuevo lo que ya estaba facturado sin pagar (dos facturas, una entrega). Ahora
+  `confirmarSiYaEstaPendiente` avisa antes (misma mascota aproximada, mismo producto, 60 dias).
+- "2x": en `items` de una venta el `precio` es el TOTAL de la linea; la factura lo leia por unidad
+  (2 pastillas = 80 -> 160 con abrir y guardar, 320 al cobrar) y para cuadrar se subia la cantidad:
+  otro descuento. `lineaFacturaDeVenta` / `precioUnitarioLinea` pasan a precio por unidad.
+REGLAS:
+- El stock vuelve SOLO por lo que se borro de verdad: `deleteRow` contesta `{borradas}` (1, 0 = otro
+  equipo ya la habia borrado, null = no se pudo y la venta se vuelve a mostrar). Todo borrado pasa por
+  `borrarVentasYDevolver`. Una factura `venta_...` sin ventas detras no devuelve nada.
+- `sumarAlStock` es condicional (`stock=eq.<leido>`): nunca pisa la venta de otra caja.
+- Notificacion "Confirma lo que hay en stock" (`ConfirmarStock`, montada en la raiz): producto, lo que
+  se movio, lo que dice el sistema y "¿Cuantos hay?". Sale al cancelar y al editar si algo volvio, subio
+  la cantidad de un producto ya facturado o la factura es de otro dia. Corregir o "Contar despues" deja
+  un aviso en pc_avisos.
+- El producto exacto (`prodId`) se conserva en las lineas de factura; Mi Vitrina guarda `items`.
+- Una factura SEPARADA (`___s<id>`) borra o edita solo su venta, no todas las del dia.
+- `pc_ventas_local` guarda solo lo que falta por subir; lo borrado en otro equipo (ultima accion
+  "borrar" en pc_auditoria) no se vuelve a subir (`idsBorradosEnOtroEquipo`): asi volvian ventas canceladas.
+- pc_auditoria se inserta sin "merge-duplicates": desde el 6 sep fallaba para todo el que no es admin.
 
 ## DEVUELTA AL EDITAR UNA FACTURA (22 dic 2026)
 Facturas -> editar -> panel "Registrar el pago del cliente" (`PagoDeFactura`). Antes leia solo las
