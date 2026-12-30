@@ -295,7 +295,7 @@ function guardarLocal(clave, valor) {
 
 // Marca de compilación. La escribe .github/scripts/sellar-version.js y debe
 // coincidir con version.txt (el validador lo comprueba).
-const PC_BUILD = "2026-12-29 16:43Z";
+const PC_BUILD = "2026-12-30 21:08Z";
 
 // GitHub Pages cachea el index.html en el navegador, así que a veces la app
 // sigue mostrando una versión vieja aunque el despliegue haya terminado bien.
@@ -430,12 +430,17 @@ async function supaHeaders() {
 }
 async function supaFetch(table, method = "GET", body = null, params = "", reintento = false) {
   const url = `${SUPA_URL}/rest/v1/${table}${params}`;
+  // PATCH o DELETE con "&select=...": contesta las filas que toco de verdad ([] = ninguna).
+  const devuelveFilas = (method === "PATCH" || method === "DELETE") && /[?&]select=/.test(params);
   const authToken = await supaAccessToken();
   const headers = {
     "apikey": SUPA_KEY,
     "Authorization": `Bearer ${authToken}`,
     "Content-Type": "application/json",
-    "Prefer": method === "POST" ? "return=minimal,resolution=merge-duplicates" : "return=minimal"
+    // La auditoria solo se INSERTA: pedir "merge-duplicates" exige permiso de lectura y
+    // edicion, y por eso desde el 6 sep 2026 no quedaba registro de lo que movia el personal.
+    "Prefer": method === "POST" ? (table === "pc_auditoria" ? "return=minimal" : "return=minimal,resolution=merge-duplicates")
+      : devuelveFilas ? "return=representation" : "return=minimal"
   };
   if (method === "GET") headers["Accept"] = "application/json";
   const res = await fetch(url, {
@@ -485,7 +490,29 @@ async function supaFetch(table, method = "GET", body = null, params = "", reinte
     if (typeof window.__notifSyncError === "function" && (method === "PATCH" || method === "DELETE")) window.__notifSyncError(table + " " + method + " " + res.status);
     return { error: errBody || res.status };
   }
+  if (devuelveFilas) { try { return await res.json(); } catch { return res.ok; } }
   return res.ok;
+}
+// Que ids de una lista ya se BORRARON desde otro equipo (30 dic 2026). Cada navegador
+// guarda copia de lo que registro y la vuelve a subir si no la ve en la base: al borrar en
+// una computadora una venta hecha en otra, la venta volvia sola a los segundos (pasó el 23 y el
+// 29 dic 2026). Manda lo ultimo de la auditoria.
+async function idsBorradosEnOtroEquipo(tabla, ids) {
+  const borrados = new Set();
+  const lista = [...new Set((ids || []).map((x) => String(x)))];
+  for (let i = 0; i < lista.length; i += 40) {
+    const lote = lista.slice(i, i + 40).map((id) => '"' + id.replace(/["\\]/g, "") + '"').join(",");
+    const filas = await supaFetch("pc_auditoria", "GET", null, "?select=filaid,accion&tabla=eq." + tabla +
+      "&accion=in.(borrar,guardar)&order=fecha.desc&limit=1000&filaid=in.(" + encodeURIComponent(lote) + ")").catch(() => null);
+    const vistos = new Set();
+    (Array.isArray(filas) ? filas : []).forEach((f) => {
+      const id = String(f.filaid);
+      if (vistos.has(id)) return;
+      vistos.add(id);
+      if (f.accion === "borrar") borrados.add(id);
+    });
+  }
+  return borrados;
 }
 // Migración de época de datos: tras el re-import canónico desde el Google Sheets
 // (jun 2026, ids 70001+), los respaldos locales de ventas son obsoletos y re-subirían
@@ -805,7 +832,18 @@ function useSupabase(table, seed = []) {
               const localVentas = JSON.parse(localStorage.getItem("pc_ventas_local") || "[]");
               if (localVentas.length > 0) {
                 const mergedIds = new Set(merged.map((r) => String(r.id)));
-                const localNuevas = localVentas.filter((r) => !mergedIds.has(String(r.id)) && !deletedIds.current.has(String(r.id)));
+                let localNuevas = localVentas.filter((r) => !mergedIds.has(String(r.id)) && !deletedIds.current.has(String(r.id)));
+                if (localNuevas.length > 0) {
+                  const borradasFuera = await idsBorradosEnOtroEquipo("pc_ventas", localNuevas.map((r) => r.id));
+                  localNuevas = localNuevas.filter((r) => !borradasFuera.has(String(r.id)));
+                }
+                // El respaldo es solo para lo que TODAVIA no esta en la base. Lo que ya se vio alla
+                // se quita: si despues lo borran en otro equipo, este no lo vuelve a subir.
+                const sinSubir = new Set(localNuevas.map((r) => String(r.id)));
+                const ahoraLocal = JSON.parse(localStorage.getItem("pc_ventas_local") || "[]");
+                const leidas = new Set(localVentas.map((r) => String(r.id)));
+                const quedan = ahoraLocal.filter((r) => sinSubir.has(String(r.id)) || !leidas.has(String(r.id)));
+                if (quedan.length !== ahoraLocal.length) guardarLocal("pc_ventas_local", quedan);
                 if (localNuevas.length > 0) {
                   merged = [...merged, ...localNuevas];
                   console.log("[LocalBackup] pc_ventas_local: " + localNuevas.length + " venta(s) recuperada(s)");
@@ -852,7 +890,12 @@ function useSupabase(table, seed = []) {
           } else if (table === "pc_citas" || table === "pc_facturas") {
             // Merge: filas de Supabase + filas locales (seed) que aun no estan en la nube
             const supaIds = new Set(normalized.map((r) => String(r.id)));
-            const localRows = seed.filter((r) => !supaIds.has(String(r.id)) && !deletedIds.current.has(String(r.id)));
+            let localRows = seed.filter((r) => !supaIds.has(String(r.id)) && !deletedIds.current.has(String(r.id)));
+            const guardadasAqui = localRows.filter((r) => !r.autoGenerada).map((r) => r.id);
+            if (guardadasAqui.length > 0) {
+              const borradasFuera = await idsBorradosEnOtroEquipo(table, guardadasAqui);
+              localRows = localRows.filter((r) => !borradasFuera.has(String(r.id)));
+            }
             // Ocultar también filas que el usuario borró aunque el DELETE en Supabase
             // haya fallado (p.ej. falta política RLS DELETE): la eliminación local manda.
             const merged = [...normalized.filter((r) => !deletedIds.current.has(String(r.id))), ...localRows];
@@ -977,18 +1020,30 @@ function useSupabase(table, seed = []) {
     }
     savDeleted(deletedIds.current);
     auditar(table, "borrar", row || { id });
-    if (table === "pc_ventas") {
-      try {
-        const localVentas = JSON.parse(localStorage.getItem("pc_ventas_local") || "[]");
-        const filtered = localVentas.filter((r) => String(r.id) !== sid);
-        guardarLocal("pc_ventas_local", filtered);
-      } catch {}
-    }
+    // Devuelve cuantas filas borro DE VERDAD en la base: 1, 0 (otro equipo ya la habia
+    // borrado) o null (no se pudo). El stock solo vuelve por lo que se borro (30 dic 2026).
+    let borradas = null;
     try {
-      await supaFetch(table, "DELETE", null, `?id=eq.${encodeURIComponent(id)}`);
+      const r = await supaFetch(table, "DELETE", null, `?id=eq.${encodeURIComponent(id)}&select=id`);
+      borradas = Array.isArray(r) ? r.length : (r && !r.error ? 1 : null);
     } catch (e) {
       console.error("Supabase delete error:", e);
     }
+    if (borradas !== null && table === "pc_ventas") {
+      try {
+        const localVentas = JSON.parse(localStorage.getItem("pc_ventas_local") || "[]");
+        guardarLocal("pc_ventas_local", localVentas.filter((r) => String(r.id) !== sid));
+      } catch {}
+    }
+    if (borradas === null && table === "pc_ventas" && row) {
+      // No se pudo borrar en la nube: la venta sigue viva para los demas equipos, asi que
+      // se vuelve a mostrar aqui en vez de esconderla y dejar creer que quedo cancelada.
+      deletedIds.current.delete(sid);
+      savDeleted(deletedIds.current);
+      auditar(table, "guardar", row, ["No se pudo borrar: la venta sigue guardada"]);
+      setData((prev) => prev.some((r) => String(r.id) === sid) ? prev : [...prev, row]);
+    }
+    return { borradas };
   }, [table]);
   return [data, setDataSync, loaded, syncing, deleteRow, refetch];
 }
@@ -6531,7 +6586,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       vistos.add(k);
       out.push({ nombre: n, precio: Number(precio) || 0, grupo,
         buscar: prod ? textoBusquedaProducto(prod) : normalizarTextoInv(n + " " + grupo),
-        stock: prod ? Number(prod.stock) || 0 : null, codigo: prod ? prod.codigo || "" : "" });
+        stock: prod ? Number(prod.stock) || 0 : null, codigo: prod ? prod.codigo || "" : "", prodId: prod ? prod.id : null });
     };
     (tarifasGrooming || []).forEach((t) => push(t.nombre, t.precio, "Grooming"));
     (tarifasVet || []).forEach((t) => push(t.nombre, t.precio, "Veterinaria"));
@@ -6562,7 +6617,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       telefono:    factura.telefono    || "",
       fecha:       factura.fecha       || hoy(),
       items:       factura.items && factura.items.length > 0
-                     ? factura.items.map(i => ({ descripcion: i.descripcion || "", cantidad: i.cantidad || 1, precio: i.precio || 0, descuento: i.descuento || 0, ...rastroDeRenglon(i) }))
+                     ? factura.items.map(i => ({ descripcion: i.descripcion || "", cantidad: i.cantidad || 1, precio: i.precio || 0, descuento: i.descuento || 0, ...(i.prodId != null ? { prodId: i.prodId } : {}), ...rastroDeRenglon(i) }))
                      : [{ descripcion: "", cantidad: 1, precio: 0, descuento: 0 }],
       itbis:  factura.itbis !== undefined ? factura.itbis : true,
       metodoPago: factura.metodoPago || "Efectivo",
@@ -6587,7 +6642,8 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     setForm((f) => {
       const items = [...f.items];
       items[i] = { ...items[i], [k]: v };
-      if (k === "descripcion") delete items[i].area;   // otro nombre puede ser otra cosa
+      // Si se reescribe el nombre ya no se sabe si es el mismo producto ni su area: manda el nombre.
+      if (k === "descripcion") { delete items[i].prodId; delete items[i].area; }
       return { ...f, items };
     });
   }
@@ -6649,6 +6705,17 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   // Ventas que componen una factura generada desde el registro de ventas.
   function ventasDeFactura(f) {
     if (!f || !String(f.id).startsWith("venta_")) return [];
+    // Una factura SEPARADA lleva solo su venta. Antes, borrarla o editarla arrastraba todas
+    // las ventas del cliente ese dia y solo devolvia al inventario las de esa factura.
+    const propia = (String(f.id).match(/___s(.+)$/) || [])[1];
+    if (propia) return (ventas || []).filter((v) => String(v.id) === propia);
+    if (f.ventaIds && f.ventaIds.length) {
+      const ids = new Set(f.ventaIds.map(String));
+      return (ventas || []).filter((v) => ids.has(String(v.id))).sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+    }
+    return ventasDelMismoDia(f);
+  }
+  function ventasDelMismoDia(f) {
     return (ventas || [])
       .filter((v) => v.fecha === f.fecha && normNom(v.cliente) === normNom(f.mascota))
       .sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
@@ -6672,8 +6739,10 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         const desc = Math.min(100, Math.max(0, parseFloat(it.descuento) || 0));
         const nombre = String(it.descripcion).trim();
         const bruto = precio * cant;
-        return { servicio: nombre, total: Math.round(bruto * (1 - desc / 100)),
-                 qty: cant, descPct: desc, bruto, area: it.area, vendedor: vendedorPuesto(it, optsVendedor),
+        // La cantidad de un producto va tambien en el nombre ("2x PetCalm"), como en Ventas.
+        const conCantidad = it.prodId != null && cant > 1 && !/^\d+\s*x\s/i.test(nombre) ? cant + "x " + nombre : nombre;
+        return { servicio: conCantidad, total: Math.round(bruto * (1 - desc / 100)),
+                 qty: cant, descPct: desc, bruto, prodId: it.prodId, area: it.area, vendedor: vendedorPuesto(it, optsVendedor),
                  // Se anota en el renglon lo escogido aqui; lo viejo sin anotar sigue sin anotar.
                  ...(it.vendidoPor || it.vendidoAntes === undefined ? { vendidoPor: vendedorPuesto(it, optsVendedor) } : {}),
                  realizadoPor: it.realizadoPor };
@@ -6694,6 +6763,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       const itemDe = (linea, area) => [{
         nombre: linea.servicio, precio: linea.bruto, descPct: linea.descPct,
         subtotal: linea.total, area, qty: linea.qty,
+        ...(linea.prodId != null ? { prodId: linea.prodId } : {}),
         ...(linea.vendidoPor ? { vendidoPor: linea.vendidoPor } : {}),
         ...(linea.realizadoPor ? { realizadoPor: linea.realizadoPor } : {})
       }];
@@ -6750,29 +6820,57 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   }
   // Borra una factura. Si viene del registro de ventas, borra tambien esas ventas
   // (si no, se volveria a generar sola en el siguiente refresco).
-  function borrarFactura(f, alTerminar) {
+  // El stock vuelve por las ventas que se borraron DE VERDAD, con su producto y cantidad
+  // (30 dic 2026). Una factura cuya venta ya no existe (cancelada antes, y que volvio a salir
+  // desde otro equipo) se quita sin devolver nada: eso ya se devolvio al cancelarla.
+  const borrandoFacturaRef = useRef(false);
+  async function borrarFactura(f, alTerminar) {
     if (sinBorrar) return avisar("Para borrar una factura, p\xEDdelo a Victor.", "error");
+    if (borrandoFacturaRef.current) return;
+    const deVentas = String(f.id).startsWith("venta_");
     const grupo = ventasDeFactura(f);
-    // Los productos de la factura vuelven al inventario (solo desde que facturar descuenta).
-    const devolverLineas = String(f.fecha || "").slice(0, 10) >= FECHA_INICIO_STOCK
-      ? diferenciaStockFactura(f.items, [], inventario).devolver : [];
+    // En caja no hay permiso de borrar ventas: antes la factura se escondia, la venta seguia
+    // viva y el stock se devolvia igual.
+    if (grupo.length && !deleteVenta) return avisar("Para cancelar una factura, p\xEDdelo a Laura o a Victor.", "error");
+    const devolverLineas = deVentas ? sumarLineasStock(grupo.map((v) => lineasDevolucionVenta(v, inventario)))
+      : String(f.fecha || "").slice(0, 10) >= FECHA_INICIO_STOCK ? diferenciaStockFactura(f.items, [], inventario).devolver : [];
     const aviso = grupo.length > 0
       ? "\xBFBorrar la factura #" + f.numero + "?\n\n\u26A0\uFE0F Esta factura viene del registro de ventas, as\xED que tambi\xE9n se eliminar\xE1n " +
         grupo.length + " venta(s) de " + (f.mascota || "este cliente") + " del " + f.fecha +
         " por RD$ " + grupo.reduce((s2, v) => s2 + (Number(v.total) || 0), 0).toLocaleString("es-DO") +
         ".\n\nEsta acci\xF3n no se puede deshacer."
-      : "\xBFBorrar la factura #" + f.numero + "?\nEsta acci\xF3n no se puede deshacer.";
+      : "\xBFBorrar la factura #" + f.numero + "?\nEsta acci\xF3n no se puede deshacer." +
+        (deVentas ? "\n\nSu venta ya no existe (se cancel\xF3 antes), as\xED que no se devuelve nada al inventario." : "");
     if (!confirm(aviso + textoDevolucionStock(devolverLineas))) return;
+    borrandoFacturaRef.current = true;
+    const ref = "factura #" + (f.numero || "") + " cancelada";
     try {
-      auditar("pc_facturas", "borrar", f, ["Factura eliminada por RD$ " + (Number(f.total) || 0).toLocaleString("es-DO"),
-        "Serv.: " + ((f.items || []).map((i) => i.descripcion || i.nombre).filter(Boolean).join(" + ") || "sin detalle"),
-        grupo.length ? "Arrastró " + grupo.length + " venta(s)" : "Sin ventas asociadas"]);
-    } catch (e) {}
-    setFacturas((fs) => fs.filter((x) => String(x.id) !== String(f.id)));
-    deleteOne("pc_facturas", f.id).catch(() => {});
-    if (deleteVenta) grupo.forEach((v) => { try { deleteVenta(v.id); } catch {} });
-    if (devolverLineas.length) devolverStockVenta(devolverLineas).catch(() => avisar("La factura se borr\xF3, pero no se pudo devolver el stock. Aj\xFAstalo en Inventario.", "error"));
-    if (typeof alTerminar === "function") alTerminar();
+      let r;
+      if (deVentas) {
+        r = await borrarVentasYDevolver(grupo, inventario, deleteVenta, ref);
+        if (r.noPermitido) return;
+        if (r.fallidas) {
+          avisar("No se pudo borrar la factura #" + f.numero + " completa: " + r.fallidas + " venta(s) siguen guardadas y su stock no se movi\xF3. Revisa el internet e int\xE9ntalo otra vez.", "error");
+          pedirConfirmarStock("Se cancel\xF3 una parte de la factura #" + f.numero + " de " + (f.mascota || "un cliente") + ".", lineasParaConfirmar(r));
+          return;
+        }
+      } else {
+        // Factura suelta (sin ventas): su fila es la unica prueba de que existia.
+        const fila = await supaFetch("pc_facturas", "DELETE", null, "?id=eq." + encodeURIComponent(f.id) + "&select=id").catch((e) => ({ error: e }));
+        if (!fila || fila.error) return avisar("No se pudo borrar la factura #" + f.numero + ". El stock no se movi\xF3.", "error");
+        if (Array.isArray(fila) && !fila.length) r = { sinMover: devolverLineas };
+        else r = await devolverStockVenta(devolverLineas, ref);
+      }
+      try {
+        auditar("pc_facturas", "borrar", f, ["Factura eliminada por RD$ " + (Number(f.total) || 0).toLocaleString("es-DO"),
+          "Serv.: " + ((f.items || []).map((i) => i.descripcion || i.nombre).filter(Boolean).join(" + ") || "sin detalle"),
+          grupo.length ? "Arrastró " + grupo.length + " venta(s)" : "Sin ventas asociadas"]);
+      } catch (e) {}
+      setFacturas((fs) => fs.filter((x) => String(x.id) !== String(f.id)));
+      if (deVentas) deleteOne("pc_facturas", f.id).catch(() => {});
+      pedirConfirmarStock("Se cancel\xF3 la factura #" + (f.numero || "") + " de " + (f.mascota || "un cliente") + " del " + f.fecha + ".", lineasParaConfirmar(r));
+      if (typeof alTerminar === "function") alTerminar();
+    } finally { borrandoFacturaRef.current = false; }
   }
   // Separar o volver a unir las ventas de un mismo cliente y dia en facturas.
   function leerSeparadas() {
@@ -6788,7 +6886,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     setSepVer((n) => n + 1);
   }
   function unirFactura(f) {
-    const grupo = ventasDeFactura(f);
+    const grupo = ventasDelMismoDia(f);
     const sep = leerSeparadas();
     grupo.forEach((v) => { delete sep[String(v.id)]; });
     guardarLocal("pc_fact_separadas", sep);
@@ -6869,17 +6967,21 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     const faltaVendedor = sinVendedor(form.items, optsVendedor);
     if (faltaVendedor.length) return avisar(mensajeSinVendedor(faltaVendedor), "error");
     if (!editandoId && !(await exigirCajaAbierta(form.fecha))) return;
+    // Tambien cuentan las facturas sueltas sin pagar: esas no tienen venta detras.
+    const sueltasSinPagar = facturas.filter((f) => !String(f.id).startsWith("venta_") && f.estado === "pendiente").map((f) => ({
+      cliente: f.mascota, fecha: f.fecha, total: f.total, formapago: "Pago pendiente",
+      items: (f.items || []).map((i) => ({ nombre: i.descripcion, prodId: i.prodId, qty: i.cantidad, area: "farmacia" })) }));
+    if (!editandoId && !confirmarSiYaEstaPendiente(form.mascota, diferenciaStockFactura([], form.items, inventario).descontar, [...ventas, ...sueltasSinPagar])) return;
     // Productos del inventario: sin stock no se factura y lo facturado se
     // descuenta (Victor, 26 oct). Al editar, solo la diferencia.
     const difStock = diferenciaStockFactura(editandoId ? (editandoOrig && editandoOrig.items) : [], form.items, inventario);
     if (difStock.descontar.length || difStock.devolver.length) {
       creandoFacturaRef.current = true;
       try {
-        if (difStock.descontar.length) {
-          const rStock = await descontarStockVenta(difStock.descontar);
-          if (!rStock.ok) return avisar(rStock.error || mensajeSinStock(rStock.faltantes), "error");
-        }
-        if (difStock.devolver.length) await devolverStockVenta(difStock.devolver);
+        const rStock = await moverStockEdicion(difStock, "factura #" + (editandoNum || "nueva"));
+        if (!rStock.ok) return avisar(rStock.error || mensajeSinStock(rStock.faltantes), "error");
+        if (editandoId) pedirConfirmarStockEdicion("Se edit\xF3 la factura #" + (editandoNum || "") + " de " + (form.mascota || "un cliente") + ".",
+          (editandoOrig && editandoOrig.items) || [], (editandoOrig && editandoOrig.fecha) || form.fecha, rStock, inventario);
       } finally { creandoFacturaRef.current = false; }
     }
     const { subtotal, itbisAmt, total } = calcTotales(form.items, form.itbis);
@@ -6933,14 +7035,16 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         const grupo = ventasDeFactura({
           id: editandoId,
           fecha: (editandoOrig && editandoOrig.fecha) || String(editandoId).slice(6, 16),
-          mascota: (editandoOrig && editandoOrig.mascota) || form.mascota
+          mascota: (editandoOrig && editandoOrig.mascota) || form.mascota,
+          ventaIds: (editandoOrig && editandoOrig.ventaIds) || []
         });
         volcarFacturaEnVentas(grupo, {
           fecha: form.fecha, mascota: form.mascota, items: form.items,
           metodoPago: form.metodoPago, estado: form.estado
         });
         // Si cambio la fecha o el nombre de la mascota, el id derivado cambia.
-        idFinal = "venta_" + (form.fecha || "") + "_" + (form.mascota || "sin_cliente").toLowerCase().trim().replace(/\s/g, "_");
+        idFinal = "venta_" + (form.fecha || "") + "_" + (form.mascota || "sin_cliente").toLowerCase().trim().replace(/\s/g, "_") +
+          ((String(editandoId).match(/___s.+$/) || [""])[0]);   // una factura separada sigue separada
         try {
           const reg = JSON.parse(localStorage.getItem("pc_fact_nums") || "{}");
           reg[idFinal] = parseInt(numero, 10) || reg[idFinal];
@@ -7269,7 +7373,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         })(),
         items: g.items.flatMap((v) => {
           if (v.items && v.items.length > 0) {
-            return v.items.map(it => ({ descripcion: it.nombre || it.descripcion || "", cantidad: it.qty || 1, precio: it.precio || it.subtotal || 0, descuento: it.descPct || 0, ...rastroDeRenglon(it, v) }));
+            return v.items.map(it => ({ ...lineaFacturaDeVenta(it), ...rastroDeRenglon(it, v) }));
           }
           const _desc = v.descripcion || v.servicio || v.area || "";
           const _parts = _desc.split(",").map(s => s.trim()).filter(Boolean);
@@ -7566,7 +7670,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
             // Mascota de los dueños: el grooming entra en 0 automáticamente.
             const areaCat = s.grupo === "Grooming" ? "grooming" : s.grupo === "Veterinaria" ? "veterinaria" : "farmacia";
             const gratis = esCortesiaCasa(form.mascota, areaCat);
-            setForm((fm) => { const its = [...fm.items]; its[i] = { cantidad: its[i].cantidad, descuento: its[i].descuento, descripcion: s.nombre + (gratis ? " (cortesía casa)" : ""), precio: gratis ? 0 : s.precio, area: areaCat }; return { ...fm, items: its }; });
+            setForm((fm) => { const its = [...fm.items]; its[i] = { cantidad: its[i].cantidad, descuento: its[i].descuento, descripcion: s.nombre + (gratis ? " (cortesía casa)" : ""), precio: gratis ? 0 : s.precio, area: areaCat, ...(s.prodId != null ? { prodId: s.prodId } : {}) }; return { ...fm, items: its }; });
             setSugItem(null);
           },
           style: { padding: "8px 10px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, borderBottom: "1px solid #f4f5f6", fontSize: 13 }
@@ -12842,7 +12946,7 @@ function EditorItemsVenta({ items, setItems, tarifasGrooming, tarifasVet, invent
   const catalogo = React.useMemo(() => {
     if (area === "grooming") return (tarifasGrooming || []).map((t) => ({ nombre: t.nombre, precio: Number(t.precio) || 0, comision: Number(t.comision) || 0 }));
     if (area === "veterinaria") return (tarifasVet || []).map((t) => ({ nombre: t.nombre, precio: Number(t.precio) || 0, comision: 0 }));
-    return (inventario || []).filter((p) => p && p.nombre).map((p) => ({ nombre: p.nombre, precio: Number(p.precioVenta ?? p.pventa ?? 0) || 0, comision: 0 }));
+    return (inventario || []).filter((p) => p && p.nombre).map((p) => ({ nombre: p.nombre, precio: Number(p.precioVenta ?? p.pventa ?? 0) || 0, comision: 0, prodId: p.id }));
   }, [area, tarifasGrooming, tarifasVet, inventario]);
 
   const agregar = () => {
@@ -12856,7 +12960,7 @@ function EditorItemsVenta({ items, setItems, tarifasGrooming, tarifasVet, invent
       id: Date.now(), tipo: area, area,
       nombre: q > 1 ? q + "x " + t.nombre : t.nombre,
       precio: bruto, descPct: d, descuento: dto, subtotal: bruto - dto,
-      comision: t.comision * q, qty: q, prodId: null, desdeInv: area === "farmacia"
+      comision: t.comision * q, qty: q, prodId: t.prodId ?? null, desdeInv: area === "farmacia"
     }]);
     setSel(""); setCant(1); setPct(0);
   };
@@ -12907,12 +13011,20 @@ function EditorItemsVenta({ items, setItems, tarifasGrooming, tarifasVet, invent
 // bloqueo, eso impediria facturar por culpa de otro producto.
 // Un servicio o un producto escrito a mano que no existe en inventario no se
 // controla (no hay de donde descontar).
+// Cantidad de una linea: la columna, o la que viene escrita en el nombre ("3x Producto")
+// cuando la columna no la trae. Sin esto se descontaban 3 y se devolvia 1.
+function cantidadLineaStock(nombre, qty) {
+  const q = Math.max(1, parseInt(qty) || 1);
+  if (q > 1) return q;
+  const m = String(nombre || "").match(/^(\d+)\s*x\s+/i);
+  return m ? Math.max(1, parseInt(m[1]) || 1) : 1;
+}
 function lineasStockVenta(items, inventario) {
   const inv = inventario || [];
   const porId = new Map();
   (items || []).forEach((it) => {
     if (!it || it.sinControlStock) return;
-    const qty = Math.max(1, parseInt(it.qty) || 1);
+    const qty = cantidadLineaStock(it.nombre, it.qty);
     let prod = null;
     if (it.prodId != null && it.prodId !== "") {
       prod = inv.find((p) => String(p.id) === String(it.prodId)) || null;
@@ -12931,7 +13043,7 @@ function lineasStockVenta(items, inventario) {
 // bajar de 3 a 1 devuelve 2, y guardarla sin tocar los productos no mueve nada.
 function diferenciaStockFactura(itemsAntes, itemsAhora, inventario) {
   const comoLineas = (its) => (its || []).filter((it) => String(it.descripcion || it.nombre || "").trim())
-    .map((it) => ({ nombre: it.descripcion || it.nombre, prodId: it.prodId ?? null, qty: Math.max(1, parseInt(it.cantidad ?? it.qty) || 1), area: "farmacia" }));
+    .map((it) => ({ nombre: it.descripcion || it.nombre, prodId: it.prodId ?? null, qty: cantidadLineaStock(it.descripcion || it.nombre, it.cantidad ?? it.qty), area: "farmacia" }));
   const antes = new Map(lineasStockVenta(comoLineas(itemsAntes), inventario).map((l) => [String(l.prod.id), l]));
   const ahora = new Map(lineasStockVenta(comoLineas(itemsAhora), inventario).map((l) => [String(l.prod.id), l]));
   const descontar = [], devolver = [];
@@ -12943,28 +13055,276 @@ function diferenciaStockFactura(itemsAntes, itemsAhora, inventario) {
   });
   return { descontar, devolver };
 }
-// Devuelve unidades al inventario (al quitar un producto de una factura editada).
-async function devolverStockVenta(lineas) {
-  for (const l of lineas || []) {
-    if (/^inv_/.test(String(l.prod.id))) continue;
-    const fila = await supaFetch("pc_inventario", "GET", null, "?select=stock&id=eq." + encodeURIComponent(String(l.prod.id)));
-    if (!Array.isArray(fila) || !fila[0]) continue;
+// ─── DEVOLVER Y CONFIRMAR EL STOCK (30 dic 2026) ─────────────────────────────
+// Victor: "se cancela la factura, el cliente viene al otro dia, uno se la cobra y el stock
+// se reduce al doble... deberia aparecer una notificacion asegurandose de lo que hay en stock".
+// Suma (o resta) unidades a un producto. Condicional (stock=eq.<leido>): si otra caja vende en
+// el mismo instante se relee, y si la base no contesta se DICE: antes el error pasaba callado y
+// la pantalla afirmaba que el stock se habia devuelto.
+async function sumarAlStock(id, qty) {
+  const filtro = "id=eq." + encodeURIComponent(String(id));
+  for (let i = 0; i < 4; i++) {
+    const fila = await supaFetch("pc_inventario", "GET", null, "?select=stock&" + filtro).catch(() => null);
+    if (!Array.isArray(fila)) return { ok: false, motivo: "red" };
+    if (!fila[0]) return { ok: false, motivo: "no_existe" };
     const antes = Number(fila[0].stock) || 0;
-    await supaFetch("pc_inventario", "PATCH", { stock: antes + l.qty }, "?id=eq." + encodeURIComponent(String(l.prod.id)));
-    auditar("pc_inventario", "devolucion", { servicio: l.prod.nombre }, ["stock: " + antes + " \u2192 " + (antes + l.qty)]);
+    const r = await supaFetch("pc_inventario", "PATCH", { stock: antes + qty }, "?" + filtro + "&stock=eq." + antes + "&select=id").catch((e) => ({ error: e }));
+    if (!r || r.error) return { ok: false, motivo: "red" };
+    if (Array.isArray(r) && !r.length) continue;   // cambio mientras tanto: releer
+    return { ok: true, antes, despues: antes + qty };
   }
+  return { ok: false, motivo: "choque" };
+}
+// Devuelve unidades al inventario. Contesta que se movio de verdad y que no se pudo.
+async function devolverStockVenta(lineas, ref) {
+  const movs = [], fallos = [];
+  for (const l of lineas || []) {
+    const r = await sumarAlStock(l.prod.id, l.qty);
+    if (r.ok) {
+      movs.push({ prod: l.prod, qty: l.qty, antes: r.antes, despues: r.despues });
+      auditar("pc_inventario", "devolucion", { id: l.prod.id, servicio: l.prod.nombre }, ["stock: " + r.antes + " \u2192 " + r.despues, ref].filter(Boolean));
+    } else if (!(r.motivo === "no_existe" && /^inv_/.test(String(l.prod.id)))) fallos.push({ prod: l.prod, qty: l.qty, motivo: r.motivo });
+  }
+  return { movs, fallos };
+}
+// Al editar: primero descuenta (sin stock no se guarda) y despues devuelve lo que se quito.
+async function moverStockEdicion(dif, ref) {
+  let movs = [];
+  if (dif.descontar.length) {
+    const r = await descontarStockVenta(dif.descontar);
+    if (!r.ok) return r;
+    movs = r.movs || [];
+  }
+  const d = dif.devolver.length ? await devolverStockVenta(dif.devolver, ref) : { movs: [], fallos: [] };
+  return { ok: true, movs: [...movs, ...d.movs], fallos: d.fallos };
 }
 // Que hay que devolver al inventario al BORRAR una venta. Solo ventas desde el
 // 26 oct 2026: antes de esa fecha facturar no descontaba, y devolver inflaria el stock.
 const FECHA_INICIO_STOCK = "2026-10-26";
 function lineasDevolucionVenta(v, inventario) {
   if (!v || String(v.fecha || "").slice(0, 10) < FECHA_INICIO_STOCK) return [];
-  const items = (Array.isArray(v.items) ? v.items : []).map((it) => {
-    // Lo escrito a mano se guarda sin qty; la cantidad va en el nombre ("3x Producto").
-    const enNombre = (String(it.nombre || "").match(/^(\d+)\s*x\s+/i) || [])[1];
-    return { ...it, qty: it.qty || it.cantidad || Number(enNombre) || 1 };
+  let items = Array.isArray(v.items) ? v.items : [];
+  if (!items.length) {
+    // Ventas sin desglose (Mi Vitrina hasta el 30 dic 2026): el producto solo esta en el texto.
+    const texto = String(v.servicio || v.descripcion || "").trim();
+    const entero = coincidenciaInventario(texto.replace(/^\d+\s*x\s+/i, ""), inventario);
+    items = (entero ? [texto] : texto.split(/\s\+\s/)).map((nombre) => ({ nombre }));
+  }
+  // Lo escrito a mano se guarda sin qty; la cantidad va en el nombre ("3x Producto").
+  return lineasStockVenta(items.map((it) => ({ ...it, qty: it.qty || it.cantidad })), inventario);
+}
+function sumarLineasStock(listas) {
+  const porId = new Map();
+  (listas || []).flat().forEach((l) => {
+    const k = String(l.prod.id), prev = porId.get(k);
+    porId.set(k, { prod: l.prod, qty: (prev ? prev.qty : 0) + l.qty });
   });
-  return lineasStockVenta(items, inventario);
+  return [...porId.values()];
+}
+// Borra ventas y devuelve al inventario SOLO lo de las que se borraron de verdad en la base.
+// Si otro equipo ya la habia cancelado (0 filas) no se devuelve otra vez; si la pantalla no
+// puede borrar (portal de la doctora) o no hay red, el stock no se toca.
+async function borrarVentasYDevolver(lista, inventario, deleteVenta, ref) {
+  const r = { borradas: 0, yaBorradas: 0, fallidas: 0, movs: [], fallos: [], sinMover: [] };
+  const devolver = [];
+  for (const v of lista || []) {
+    const lineas = lineasDevolucionVenta(v, inventario);
+    const res = await deleteVenta(v.id);
+    if (!res) { r.noPermitido = true; return r; }
+    if (res.borradas > 0) { r.borradas++; devolver.push(lineas); }
+    else if (res.borradas === 0) { r.yaBorradas++; r.sinMover.push(...lineas); }
+    else r.fallidas++;
+  }
+  const d = await devolverStockVenta(sumarLineasStock(devolver), ref);
+  r.movs = d.movs; r.fallos = d.fallos;
+  return r;
+}
+// Precio POR UNIDAD de una linea guardada en una venta. En `items` el precio es el TOTAL de la
+// linea (2 pastillas de 40 = 80); la factura lo mostraba como precio por unidad y lo volvia a
+// multiplicar: 80 -> 160 con solo abrir y guardar, y 320 al cobrarla otro dia. Para cuadrar el
+// total se subia la cantidad y el inventario bajaba dos veces (factura #2069, 24 y 29 dic 2026).
+function precioUnitarioLinea(it) {
+  const q = Math.max(1, parseInt(it.qty ?? it.cantidad) || 1);
+  if (it.precioUnit != null && it.precioUnit !== "") return Number(it.precioUnit) || 0;
+  if (q === 1) return it.precio || it.subtotal || 0;
+  const pct = Math.min(100, Math.max(0, Number(it.descPct) || 0));
+  const neto = it.subtotal != null && it.subtotal !== "" && pct < 100;
+  const total = neto ? Number(it.subtotal) || 0 : Number(it.precio) || 0;
+  const exacto = neto ? total / (1 - pct / 100) / q : total / q;
+  const redondo = Math.round(exacto * 100) / 100;
+  return Math.round(redondo * q * (neto ? 1 - pct / 100 : 1)) === Math.round(total) ? redondo : exacto;
+}
+// Linea de factura a partir de una linea de venta: cantidad en su columna (no repetida en el
+// nombre: "2x PetCalm" con cantidad 2), precio por unidad y el producto exacto del inventario.
+function lineaFacturaDeVenta(it) {
+  const cantidad = Math.max(1, parseInt(it.qty ?? it.cantidad) || 1);
+  let descripcion = it.nombre || it.descripcion || "";
+  const m = descripcion.match(/^(\d+)\s*x\s+/i);
+  if (m && cantidad > 1 && Number(m[1]) === cantidad) descripcion = descripcion.slice(m[0].length);
+  return { descripcion, cantidad, precio: precioUnitarioLinea(it), descuento: it.descPct || 0, ...(it.prodId != null && it.prodId !== "" ? { prodId: it.prodId } : {}) };
+}
+// Facturar otra vez lo que el cliente ya tiene facturado SIN PAGAR baja el inventario dos veces
+// (17 y 18 dic 2026: una NexGard, dos facturas). Se avisa antes de facturar.
+function mascotaParecida(a, b) {
+  const t = (x) => normalizarTextoInv(x).split(" ").filter((w) => w.length > 2);
+  const pa = t(a), pb = t(b);
+  if (!pa.length || !pb.length) return false;
+  const [corto, largo] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
+  return corto.every((w) => largo.includes(w));
+}
+function pendientesConProducto(cliente, lineas, ventas, desde) {
+  if (!String(cliente || "").trim() || !(lineas || []).length) return [];
+  const ids = new Map(lineas.map((l) => [String(l.prod.id), l.prod]));
+  const inv = [...ids.values()];
+  const limite = desde || (() => { const d = new Date(); d.setDate(d.getDate() - 60); return fechaLocal(d); })();
+  const out = [];
+  (ventas || []).forEach((v) => {
+    if (!v || String(v.fecha || "") < limite || !esPagoPendiente(v) || !mascotaParecida(v.cliente, cliente)) return;
+    const suyas = lineasDevolucionVenta(v, inv).filter((l) => ids.has(String(l.prod.id)));
+    if (suyas.length) out.push({ venta: v, lineas: suyas });
+  });
+  return out;
+}
+function confirmarSiYaEstaPendiente(cliente, lineas, ventas) {
+  const pend = pendientesConProducto(cliente, lineas, ventas);
+  if (!pend.length) return true;
+  return confirm("\u26A0\uFE0F Esto ya est\xE1 facturado y SIN PAGAR:\n\n" +
+    pend.slice(0, 5).map((p) => "\u2022 " + p.venta.cliente + ", " + p.venta.fecha + ": " + p.lineas.map((l) => l.qty + " \xD7 " + l.prod.nombre).join(", ") +
+      " (debe " + RD(montoPorCobrar(p.venta)) + ")").join("\n") +
+    "\n\nSi viene a pagar eso mismo, toca Cancelar y c\xF3brala en Cobros o en esa factura. Si la facturas otra vez, el inventario baja dos veces." +
+    "\n\n\xBFEs una compra NUEVA y quieres facturarla?");
+}
+// ── Notificacion "Confirma lo que hay en stock" ──
+// `lineas`: [{ id, nombre, texto }]. La pantalla lee el stock de la base al abrirse.
+function pedirConfirmarStock(motivo, lineas) {
+  if (!lineas || !lineas.length) return;
+  const porId = new Map();
+  lineas.forEach((l) => { const k = String(l.id), p = porId.get(k); porId.set(k, p ? { ...p, texto: p.texto + " " + l.texto } : { ...l, id: k }); });
+  try { window.dispatchEvent(new CustomEvent("pc-confirmar-stock", { detail: { motivo, lineas: [...porId.values()] } })); } catch (e) {}
+}
+function lineasParaConfirmar(r) {
+  const un = (n) => n + (n === 1 ? " unidad" : " unidades");
+  return [
+    ...(r.movs || []).map((m) => ({ id: m.prod.id, nombre: m.prod.nombre, texto: m.qty > 0 ? (m.qty === 1 ? "Se devolvi\xF3 " : "Se devolvieron ") + un(m.qty) + " al inventario." : (m.qty === -1 ? "Se descont\xF3 " : "Se descontaron ") + un(-m.qty) + "." })),
+    ...(r.fallos || []).map((m) => ({ id: m.prod.id, nombre: m.prod.nombre, texto: (m.qty === 1 ? "NO se pudo devolver " : "NO se pudieron devolver ") + un(m.qty) + ": corr\xEDgelo aqu\xED.", falla: true })),
+    ...(r.sinMover || []).map((m) => ({ id: m.prod.id, nombre: m.prod.nombre, texto: "No se devolvi\xF3 nada: esa venta ya se hab\xEDa borrado antes." }))
+  ];
+}
+// Al editar se pide confirmar cuando algo VOLVIO al inventario, cuando subio la cantidad de un
+// producto que la factura ya tenia, o cuando la factura es de otro dia. Agregarle un producto
+// nuevo a la factura de hoy es lo normal y no interrumpe.
+function pedirConfirmarStockEdicion(motivo, itemsAntes, fecha, r, inventario) {
+  const yaTenia = new Set(diferenciaStockFactura([], itemsAntes || [], inventario).descontar.map((l) => String(l.prod.id)));
+  const deOtroDia = String(fecha || "").slice(0, 10) < hoy();
+  const movs = (r.movs || []).filter((m) => m.qty > 0 || deOtroDia || yaTenia.has(String(m.prod.id)));
+  pedirConfirmarStock(motivo, lineasParaConfirmar({ movs, fallos: r.fallos }));
+}
+// Deja el stock en lo contado, si nadie lo movio mientras se contaba.
+async function guardarConteoStock(id, sistema, contado) {
+  const filtro = "id=eq." + encodeURIComponent(String(id));
+  if (contado === sistema) {
+    const fila = await supaFetch("pc_inventario", "GET", null, "?select=stock&" + filtro).catch(() => null);
+    if (!Array.isArray(fila) || !fila[0]) return { ok: false };
+    const ahora = Number(fila[0].stock) || 0;
+    return ahora === sistema ? { ok: true } : { ok: false, ahora };
+  }
+  const r = await supaFetch("pc_inventario", "PATCH", { stock: contado }, "?" + filtro + "&stock=eq." + sistema + "&select=id").catch(() => null);
+  if (!r || r.error) return { ok: false };
+  if (Array.isArray(r) && !r.length) {
+    const fila = await supaFetch("pc_inventario", "GET", null, "?select=stock&" + filtro).catch(() => null);
+    return { ok: false, ahora: Array.isArray(fila) && fila[0] ? Number(fila[0].stock) || 0 : undefined };
+  }
+  return { ok: true };
+}
+function ConfirmarStock() {
+  const E = React.createElement;
+  const [cola, setCola] = React.useState([]);        // varios avisos seguidos: uno a la vez
+  const [sistema, setSistema] = React.useState({});  // id -> stock en la base (null = no se pudo leer)
+  const [conteo, setConteo] = React.useState({});    // id -> lo que escribio la persona
+  const [nota, setNota] = React.useState("");
+  const [ocupado, setOcupado] = React.useState(false);
+  React.useEffect(() => {
+    const oir = (e) => setCola((q) => [...q, e.detail]);
+    window.addEventListener("pc-confirmar-stock", oir);
+    return () => window.removeEventListener("pc-confirmar-stock", oir);
+  }, []);
+  const a = cola[0] || null;
+  const leer = async (av) => {
+    const ids = av.lineas.map((l) => '"' + l.id.replace(/"/g, "") + '"').join(",");
+    const filas = await supaFetch("pc_inventario", "GET", null, "?select=id,stock&id=in.(" + encodeURIComponent(ids) + ")").catch(() => null);
+    const m = {};
+    av.lineas.forEach((l) => { const f = (Array.isArray(filas) ? filas : []).find((x) => String(x.id) === l.id); m[l.id] = f ? Number(f.stock) || 0 : null; });
+    setSistema(m);
+  };
+  React.useEffect(() => { setConteo({}); setNota(""); setSistema({}); if (a) leer(a); }, [a]);
+  if (!a) return null;
+  const cerrar = () => setCola((q) => q.slice(1));
+  const valor = (l) => { const t = String(conteo[l.id] ?? "").trim(); return /^\d+$/.test(t) ? parseInt(t, 10) : null; };
+  const legibles = a.lineas.filter((l) => sistema[l.id] != null);
+  const listo = legibles.length > 0 && legibles.every((l) => valor(l) !== null) && !ocupado;
+  const confirmar = async () => {
+    if (!listo) return;
+    setOcupado(true);
+    try {
+      const nuevos = { ...sistema }, corregidos = [], cambiados = [], fallidos = [];
+      for (const l of legibles) {
+        const c = valor(l), s = sistema[l.id], r = await guardarConteoStock(l.id, s, c);
+        if (r.ok) {
+          if (c !== s) {
+            corregidos.push({ l, s, c });
+            nuevos[l.id] = c;
+            registrarAvisoPC({ tipo: "inventario", titulo: l.nombre + ": stock de " + s + " a " + c,
+              detalle: "Conteo f\xEDsico al confirmar el stock. " + a.motivo, entidad: "pc_inventario", entidad_id: l.id });
+          }
+          auditar("pc_inventario", "conteo", { id: l.id, servicio: l.nombre }, ["stock: " + s + " \u2192 " + c, "contado a mano", a.motivo]);
+        } else if (r.ahora !== undefined) { nuevos[l.id] = r.ahora; cambiados.push(l); }
+        else fallidos.push(l);
+      }
+      setSistema(nuevos);
+      if (cambiados.length || fallidos.length) {
+        setNota([cambiados.length ? "Mientras contabas cambi\xF3 el stock de " + cambiados.map((l) => l.nombre).join(", ") + ". Vuelve a contar." : "",
+          fallidos.length ? "No se pudo guardar " + fallidos.map((l) => l.nombre).join(", ") + ". Revisa el internet e int\xE9ntalo otra vez." : ""].filter(Boolean).join(" "));
+        setConteo((x) => { const y = { ...x }; cambiados.forEach((l) => { delete y[l.id]; }); return y; });
+        return;
+      }
+      avisar(corregidos.length ? "Stock corregido: " + corregidos.map((x) => x.l.nombre + " de " + x.s + " a " + x.c).join(", ") + "." : "Stock confirmado: coincide con lo que hay.", "ok");
+      cerrar();
+    } finally { setOcupado(false); }
+  };
+  const despues = async () => {
+    const texto = a.lineas.map((l) => l.nombre + (sistema[l.id] != null ? " (el sistema dice " + sistema[l.id] + ")" : "")).join(", ");
+    cerrar();
+    const ok = await registrarAvisoPC({ tipo: "inventario", titulo: "Falta contar: " + a.lineas.map((l) => l.nombre).join(", "),
+      detalle: a.motivo + " Falta confirmar en el estante: " + texto + ".", entidad: "confirmar_stock", entidad_id: a.lineas.map((l) => l.id).join(",") });
+    avisar(ok ? "Qued\xF3 anotado en los avisos: falta contar " + texto + "." : "Queda por contar: " + texto + ". D\xEDselo a Laura o a Victor.", "aviso");
+  };
+  return E("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 6000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 } },
+    E("div", { role: "dialog", "aria-label": "Confirma lo que hay en stock", style: { background: "#fff", borderRadius: 16, padding: 20, width: "100%", maxWidth: 520, maxHeight: "90vh", overflowY: "auto", fontFamily: FUENTE, textAlign: "left" } },
+      E("div", { style: { fontWeight: 800, fontSize: 18, color: "#92400e" } }, "\u{1F4E6} Confirma lo que hay en stock"),
+      E("div", { style: { fontSize: 13, color: "#5a6472", margin: "4px 0 14px" } }, a.motivo + " Cuenta en el estante y escribe cu\xE1ntos hay."),
+      a.lineas.map((l) => {
+        const s = sistema[l.id], c = valor(l), distinto = c !== null && s != null && c !== s;
+        return E("div", { key: l.id, style: { border: "1.5px solid " + (l.falla ? "#dc2626" : distinto ? "#d97706" : "#e0e4e8"), borderRadius: 12, padding: "12px 14px", marginBottom: 10 } },
+          E("div", { style: { fontWeight: 800, fontSize: 14.5 } }, l.nombre),
+          E("div", { style: { fontSize: 12.5, color: l.falla ? "#b42318" : "#5a6472", margin: "2px 0 8px" } }, l.texto),
+          s === undefined ? E("div", { style: { fontSize: 13, color: "#5a6472" } }, "Leyendo el inventario\u2026")
+          : s === null ? E("div", { style: { fontSize: 13, color: "#b42318", fontWeight: 700 } }, "No se pudo leer su stock. Rev\xEDsalo en Inventario.")
+          : E("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
+              E("div", { style: { fontSize: 14 } }, "El sistema dice: ", E("b", { style: { fontSize: 18 } }, s)),
+              E("input", { type: "number", inputMode: "numeric", min: "0", step: "1", value: conteo[l.id] ?? "", placeholder: "\xBFCu\xE1ntos hay?", "aria-label": "Cu\xE1ntos hay de " + l.nombre,
+                onChange: (e) => setConteo((x) => ({ ...x, [l.id]: e.target.value })),
+                style: { width: 130, padding: "9px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 16, boxSizing: "border-box" } }),
+              E("button", { type: "button", onClick: () => setConteo((x) => ({ ...x, [l.id]: String(s) })),
+                style: { background: "#e6f4ec", color: "#1a6b3a", border: "1px solid #1a6b3a", borderRadius: 8, padding: "9px 12px", fontSize: 13, fontWeight: 700, cursor: "pointer" } }, "S\xED, hay " + s)),
+          distinto ? E("div", { style: { fontSize: 12.5, color: "#92400e", fontWeight: 700, marginTop: 6 } }, "Se va a corregir de " + s + " a " + c + ".") : null);
+      }),
+      nota ? E("div", { style: { background: "#fef3c7", color: "#92400e", borderRadius: 8, padding: "9px 12px", fontSize: 13, fontWeight: 700, marginBottom: 10 } }, nota) : null,
+      E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginTop: 4 } },
+        E("button", { type: "button", onClick: confirmar, disabled: !listo,
+          style: { flex: "1 1 200px", background: listo ? "#1a6b3a" : "#c9ced4", color: "#fff", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14.5, fontWeight: 800, cursor: listo ? "pointer" : "default" } },
+          ocupado ? "Guardando\u2026" : "Confirmar conteo"),
+        E("button", { type: "button", onClick: despues, disabled: ocupado,
+          style: { background: "#f1f5f9", color: "#5a6472", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" } }, "Contar despu\xE9s"))));
 }
 function textoDevolucionStock(lineas) {
   if (!lineas || !lineas.length) return "";
@@ -13001,7 +13361,8 @@ function mensajeSinStock(faltantes) {
 // mismo producto en el mismo instante, se vuelve a leer y a comprobar, para que
 // dos ventas simultaneas no se lleven la misma ultima unidad.
 async function descontarStockVenta(lineas) {
-  if (!lineas || !lineas.length) return { ok: true, faltantes: [] };
+  if (!lineas || !lineas.length) return { ok: true, faltantes: [], movs: [] };
+  const movs = [];   // { prod, qty (negativa), antes, despues }: para pedir que se confirme el stock
   // Productos "fantasma" sacados de los gastos (id inv_...): no estan en la
   // base, se controlan con lo que hay en memoria y se guardan al descontar.
   const reales = lineas.filter((l) => !/^inv_/.test(String(l.prod.id)));
@@ -13053,11 +13414,12 @@ async function descontarStockVenta(lineas) {
         else if (!filas.length && base && base.has(k)) { choque = true; break; }
         else {
           hechos.add(k);
-          auditar("pc_inventario", "venta", { servicio: l.prod.nombre }, ["stock: " + antes + " \u2192 " + (antes - l.qty)]);
+          movs.push({ prod: l.prod, qty: -l.qty, antes, despues: antes - l.qty });
+          auditar("pc_inventario", "venta", { id: l.prod.id, servicio: l.prod.nombre }, ["stock: " + antes + " \u2192 " + (antes - l.qty)]);
         }
       } catch (e) { console.warn("[stock]", e); hechos.add(k); }
     }
-    if (!choque) return { ok: true, faltantes: [] };
+    if (!choque) return { ok: true, faltantes: [], movs };
   }
   await devolver();
   return { ok: false, faltantes: [], error: "El inventario cambi\xF3 mientras se facturaba. Vuelve a intentarlo." };
@@ -13122,6 +13484,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
       if (!v) { avisar("No se encontró la venta para editar (puede estar en otro mes o dispositivo)."); return; }
       setVentaDetalle(v);
       setEditandoVenta(true);
+      // Con su desglose: sin el, guardar aqui borraba los servicios y devolvia sus productos al inventario.
       setVentaEditForm({ cliente: v.cliente || "", fecha: v.fecha || "", area: v.area || "grooming", descripcion: v.servicio || v.descripcion || "", formapago: v.formapago || v.formaPago || "", total: v.total || 0,
         comision: v.comision || 0, items: itemsParaEditar(v) });
     };
@@ -13492,6 +13855,7 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     };
     // Sin stock no se factura (Victor, 26 oct). Se comprueba contra la base.
     const lineasStock = lineasStockVenta(items, inventario);
+    if (!confirmarSiYaEstaPendiente(cliente, lineasStock, ventas)) return;
     const sinEncontrar = items.filter((it) => !it.sinControlStock && it.prodId == null && (it.area === "farmacia" || it.tipo === "farmacia")
       && !coincidenciaInventario(String(it.nombre || "").replace(/^\d+\s*x\s+/i, ""), inventario));
     if (sinEncontrar.length) avisar("Ojo: no encontré en inventario " + sinEncontrar.map((it) => "\"" + it.nombre + "\"").join(", ") + ". La venta se guardó, pero ese stock no se descontó: ajústalo en Inventario.", "aviso");
@@ -13592,19 +13956,25 @@ function Ventas({ ventas, setVentas, deleteVenta, inventario, setInventario, cli
     setProxCitaOk("");
     setTimeout(() => setNotifExito(null), 6e3);
   };
+  const borrandoVentaRef = useRef(false);
   const handleDelete = async (id) => {
-    // Al borrar una venta, sus productos vuelven al inventario (10 nov 2026).
-    const lineas = lineasDevolucionVenta(ventas.find((v) => v.id === id), inventario);
+    if (borrandoVentaRef.current) return;
+    // Al borrar una venta, sus productos vuelven al inventario (10 nov 2026), pero solo si se
+    // borro de verdad (30 dic 2026): en el portal de la doctora no se borra y el stock subia igual.
+    if (!deleteVenta) return avisar("Para cancelar una venta, p\xEDdelo a Laura o a Victor.", "error");
+    const venta = ventas.find((v) => v.id === id);
+    const lineas = lineasDevolucionVenta(venta, inventario);
     if (!confirm("\xBFEliminar esta venta? Esta acci\xF3n no se puede deshacer." + textoDevolucionStock(lineas))) return;
-    if (deleteVenta) {
-      deleteVenta(id);
-    } else {
-      setVentas(ventas.filter((v) => v.id !== id));
-    }
-    if (lineas.length) {
-      try { await devolverStockVenta(lineas); avisar("Venta eliminada. Se devolvi\xF3 el stock al inventario.", "ok"); }
-      catch (e) { avisar("La venta se elimin\xF3, pero no se pudo devolver el stock. Aj\xFAstalo en Inventario.", "error"); }
-    }
+    if (!venta) return;
+    borrandoVentaRef.current = true;
+    try {
+      const quien = (venta.cliente || "un cliente") + " del " + (venta.fecha || "");
+      const r = await borrarVentasYDevolver([venta], inventario, deleteVenta, "venta de " + quien + " cancelada");
+      if (r.noPermitido) return;
+      if (r.fallidas) return avisar("No se pudo borrar la venta: sigue guardada y el stock no se movi\xF3. Revisa el internet e int\xE9ntalo otra vez.", "error");
+      if (!lineas.length) avisar("Venta eliminada.", "ok");
+      pedirConfirmarStock("Se cancel\xF3 la venta de " + quien + ".", lineasParaConfirmar(r));
+    } finally { borrandoVentaRef.current = false; }
   };
   const ventasFiltradas = ventas.filter((v) => v.fecha?.slice(0, 7) === filtromes).sort((a, b) => {
     const fa = a.fecha || "";
@@ -14333,7 +14703,7 @@ items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAd
             )
           )
         )
-      ), editandoVenta ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gap: 10, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Cliente"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.cliente || "", onChange: e => setVentaEditForm({...ventaEditForm, cliente: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Fecha"), /* @__PURE__ */ React.createElement("input", { type: "date", value: ventaEditForm.fecha || "", onChange: e => setVentaEditForm({...ventaEditForm, fecha: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "\xC1rea"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.area || "grooming", onChange: e => setVentaEditForm({...ventaEditForm, area: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "grooming" }, "Grooming"), /* @__PURE__ */ React.createElement("option", { value: "veterinaria" }, "Veterinaria"), /* @__PURE__ */ React.createElement("option", { value: "farmacia" }, "Farmacia"), /* @__PURE__ */ React.createElement("option", { value: "tienda" }, "Tienda"), /* @__PURE__ */ React.createElement("option", { value: "mixta" }, "Mixta"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Descripci\xF3n / Servicio"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.descripcion || "", onChange: e => setVentaEditForm({...ventaEditForm, descripcion: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), React.createElement(EditorItemsVenta, { items: ventaEditForm.items || [], setItems: (nv) => { const arr = typeof nv === "function" ? nv(ventaEditForm.items || []) : nv; const t = arr.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0); const c = arr.reduce((n, it) => n + (Number(it.comision) || 0), 0); setVentaEditForm({ ...ventaEditForm, items: arr, total: arr.length ? t : ventaEditForm.total, comision: arr.length ? c : ventaEditForm.comision, descripcion: arr.length ? arr.map((it) => it.nombre || it.descripcion || "").filter(Boolean).join(" + ") : ventaEditForm.descripcion }); }, tarifasGrooming, tarifasVet, inventario }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Forma de pago"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.formapago || "", onChange: e => setVentaEditForm({...ventaEditForm, formapago: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "Pago pendiente" }, "\u23F3 Pago pendiente"), ...opcionesMetodoPago("efectivo", /pendiente/i.test(ventaEditForm.formapago || "") ? "" : ventaEditForm.formapago))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Total (RD$)"), /* @__PURE__ */ React.createElement("input", { type: "number", value: ventaEditForm.total || 0, onChange: e => setVentaEditForm({...ventaEditForm, total: parseFloat(e.target.value) || 0}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => { /* El formulario solo traia formapago en minuscula, asi que formaPago (camelCase) se quedaba con el valor viejo y denormalizeRow lo prefiere al guardar: el cambio de forma de pago se descartaba en silencio. Se escriben ambas. */ const fp = ventaEditForm.formapago || ""; /* Quien vendio cada renglon (30 dic 2026). */ const faltaVend = sinVendedor(ventaEditForm.items, optsVendedor); if (faltaVend.length) return avisar(mensajeSinVendedor(faltaVend), "error"); const anotada = anotarVendedores((Array.isArray(ventaEditForm.items) ? ventaEditForm.items : []).map((it) => it.vendidoAntes === undefined ? { ...it, vendidoPor: vendedorPuesto(it, optsVendedor) } : it), ventaDetalle.recibidopor || ventaDetalle.recibidoPor || ""); const its = anotada.items; const updated = { ...ventaDetalle, ...ventaEditForm, items: its, recibidopor: anotada.recibidopor, recibidoPor: anotada.recibidopor, total: its.length ? its.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0) : (Number(ventaEditForm.total) || 0), comision: Number(ventaEditForm.comision) || 0, servicio: ventaEditForm.descripcion, descripcion: ventaEditForm.descripcion, formapago: fp, formaPago: fp }; /* Stock (16 dic 2026): editar la venta desde su detalle no movia el inventario. Agregarle un producto no lo descontaba (Daldog 3 kg de Yara, 18 nov) y quitarlo no lo devolvia. Ahora solo se mueve la diferencia, como en Facturas y en Facturar del portal; sin stock no se guarda. */ const difStk = String(updated.fecha || ventaDetalle.fecha || "").slice(0, 10) >= FECHA_INICIO_STOCK ? diferenciaStockFactura(ventaDetalle.items, its, inventario) : { descontar: [], devolver: [] }; const guardarEditVenta = () => { setVentas(prev => prev.map(v => String(v.id) === String(ventaDetalle.id) ? updated : v)); try { const pc = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}"); pc[String(ventaDetalle.id)] = fp; guardarLocal("pc_pagos_conf", pc); } catch (e) {} try { const camb = diffAuditoria(ventaDetalle, updated); if (camb.length) auditar("pc_ventas", "editar", updated, camb); } catch (e) {} upsertOne("pc_ventas", updated).catch(e => console.error("[editVenta]", e)); setVentaDetalle(updated); setEditandoVenta(false); }; (async () => { if (difStk.descontar.length) { const r = await descontarStockVenta(difStk.descontar); if (!r.ok) { avisar(r.error || mensajeSinStock(r.faltantes), "error"); return; } } if (difStk.devolver.length) await devolverStockVenta(difStk.devolver); guardarEditVenta(); })().catch(() => avisar("No se pudo ajustar el inventario de la venta.", "error")); }, style: { flex: 1, background: C.verde, color: "#fff", border: "none", cursor: "pointer", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700 } }, "\u2714 Guardar cambios"), /* @__PURE__ */ React.createElement("button", { onClick: () => setEditandoVenta(false), style: { background: "#f1f5f9", color: C.grisd, border: "none", cursor: "pointer", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700 } }, "Cancelar"))) : /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde } }, /* @__PURE__ */ React.createElement("span", null, "TOTAL"), /* @__PURE__ */ React.createElement("span", null, RD(ventaDetalle.total)))))));
+      ), editandoVenta ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gap: 10, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Cliente"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.cliente || "", onChange: e => setVentaEditForm({...ventaEditForm, cliente: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Fecha"), /* @__PURE__ */ React.createElement("input", { type: "date", value: ventaEditForm.fecha || "", onChange: e => setVentaEditForm({...ventaEditForm, fecha: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "\xC1rea"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.area || "grooming", onChange: e => setVentaEditForm({...ventaEditForm, area: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "grooming" }, "Grooming"), /* @__PURE__ */ React.createElement("option", { value: "veterinaria" }, "Veterinaria"), /* @__PURE__ */ React.createElement("option", { value: "farmacia" }, "Farmacia"), /* @__PURE__ */ React.createElement("option", { value: "tienda" }, "Tienda"), /* @__PURE__ */ React.createElement("option", { value: "mixta" }, "Mixta"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Descripci\xF3n / Servicio"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.descripcion || "", onChange: e => setVentaEditForm({...ventaEditForm, descripcion: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), React.createElement(EditorItemsVenta, { items: ventaEditForm.items || [], setItems: (nv) => { const arr = typeof nv === "function" ? nv(ventaEditForm.items || []) : nv; const t = arr.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0); const c = arr.reduce((n, it) => n + (Number(it.comision) || 0), 0); setVentaEditForm({ ...ventaEditForm, items: arr, total: arr.length ? t : ventaEditForm.total, comision: arr.length ? c : ventaEditForm.comision, descripcion: arr.length ? arr.map((it) => it.nombre || it.descripcion || "").filter(Boolean).join(" + ") : ventaEditForm.descripcion }); }, tarifasGrooming, tarifasVet, inventario }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Forma de pago"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.formapago || "", onChange: e => setVentaEditForm({...ventaEditForm, formapago: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "Pago pendiente" }, "\u23F3 Pago pendiente"), ...opcionesMetodoPago("efectivo", /pendiente/i.test(ventaEditForm.formapago || "") ? "" : ventaEditForm.formapago))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Total (RD$)"), /* @__PURE__ */ React.createElement("input", { type: "number", value: ventaEditForm.total || 0, onChange: e => setVentaEditForm({...ventaEditForm, total: parseFloat(e.target.value) || 0}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => { /* El formulario solo traia formapago en minuscula, asi que formaPago (camelCase) se quedaba con el valor viejo y denormalizeRow lo prefiere al guardar: el cambio de forma de pago se descartaba en silencio. Se escriben ambas. */ const fp = ventaEditForm.formapago || ""; /* Quien vendio cada renglon (30 dic 2026). */ const faltaVend = sinVendedor(ventaEditForm.items, optsVendedor); if (faltaVend.length) return avisar(mensajeSinVendedor(faltaVend), "error"); const anotada = anotarVendedores((Array.isArray(ventaEditForm.items) ? ventaEditForm.items : []).map((it) => it.vendidoAntes === undefined ? { ...it, vendidoPor: vendedorPuesto(it, optsVendedor) } : it), ventaDetalle.recibidopor || ventaDetalle.recibidoPor || ""); const its = anotada.items; const updated = { ...ventaDetalle, ...ventaEditForm, items: its, recibidopor: anotada.recibidopor, recibidoPor: anotada.recibidopor, total: its.length ? its.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0) : (Number(ventaEditForm.total) || 0), comision: Number(ventaEditForm.comision) || 0, servicio: ventaEditForm.descripcion, descripcion: ventaEditForm.descripcion, formapago: fp, formaPago: fp }; /* Stock (16 dic 2026): editar la venta desde su detalle no movia el inventario. Agregarle un producto no lo descontaba (Daldog 3 kg de Yara, 18 nov) y quitarlo no lo devolvia. Ahora solo se mueve la diferencia, como en Facturas y en Facturar del portal; sin stock no se guarda. */ const difStk = String(updated.fecha || ventaDetalle.fecha || "").slice(0, 10) >= FECHA_INICIO_STOCK ? diferenciaStockFactura(ventaDetalle.items, its, inventario) : { descontar: [], devolver: [] }; const guardarEditVenta = () => { setVentas(prev => prev.map(v => String(v.id) === String(ventaDetalle.id) ? updated : v)); try { const pc = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}"); pc[String(ventaDetalle.id)] = fp; guardarLocal("pc_pagos_conf", pc); } catch (e) {} try { const camb = diffAuditoria(ventaDetalle, updated); if (camb.length) auditar("pc_ventas", "editar", updated, camb); } catch (e) {} upsertOne("pc_ventas", updated).catch(e => console.error("[editVenta]", e)); setVentaDetalle(updated); setEditandoVenta(false); }; (async () => { const r = await moverStockEdicion(difStk, "venta de " + (updated.cliente || "un cliente")); if (!r.ok) { avisar(r.error || mensajeSinStock(r.faltantes), "error"); return; } pedirConfirmarStockEdicion("Se edit\xF3 la venta de " + (updated.cliente || "un cliente") + " del " + (updated.fecha || "") + ".", ventaDetalle.items || [], ventaDetalle.fecha, r, inventario); guardarEditVenta(); })().catch(() => avisar("No se pudo ajustar el inventario de la venta.", "error")); }, style: { flex: 1, background: C.verde, color: "#fff", border: "none", cursor: "pointer", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700 } }, "\u2714 Guardar cambios"), /* @__PURE__ */ React.createElement("button", { onClick: () => setEditandoVenta(false), style: { background: "#f1f5f9", color: C.grisd, border: "none", cursor: "pointer", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700 } }, "Cancelar"))) : /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde } }, /* @__PURE__ */ React.createElement("span", null, "TOTAL"), /* @__PURE__ */ React.createElement("span", null, RD(ventaDetalle.total)))))));
 }
 // ─── INVENTARIO DESDE LA FACTURA DEL PROVEEDOR (M23, 26 oct 2026) ───────────
 // Victor sube la foto (o el PDF) de la factura; la Edge Function
@@ -20553,6 +20923,7 @@ function MiVitrina({ usuario, ventas, setVentas, inventario, comPct = comisionPc
     if (registrandoRef.current) return;
     if (!selProd || !cliente.trim()) return avisar("Selecciona producto y escribe el nombre del cliente");
     if (!(await exigirCajaAbierta())) return;
+    if (!confirmarSiYaEstaPendiente(cliente, [{ prod: selProd, qty: Math.max(1, parseInt(qty) || 1) }], ventas)) return;
     // Sin stock no se factura (Victor, 26 oct): se comprueba contra la base y se descuenta.
     registrandoRef.current = true;
     let rStock;
@@ -20569,7 +20940,10 @@ function MiVitrina({ usuario, ventas, setVentas, inventario, comPct = comisionPc
       comision: Math.round(selProd.ganancia * qty * comPct),
       formapago: pago,
       recibidopor: usuario.nombre,
-      cobradopor: usuario.nombre
+      cobradopor: usuario.nombre,
+      // Con su producto y cantidad: sin esto, al cancelarla no se sabia que devolver al inventario.
+      items: [{ nombre: qty > 1 ? qty + "x " + selProd.nombre : selProd.nombre, precio: selProd.pventa * qty, subtotal: selProd.pventa * qty,
+        descPct: 0, area: "farmacia", prodId: selProd.id, qty: Math.max(1, parseInt(qty) || 1) }]
     };
     setVentas(prev => [...(prev||[]), v]);
     setCelebracion(v);
@@ -21298,6 +21672,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
     };
     // Sin stock no se factura (Victor, 26 oct). Se comprueba contra la base.
     const lineasStock = lineasStockVenta(carrito, inventario.length > 0 ? inventario : (window.__inventarioGlobal || []));
+    if (!confirmarSiYaEstaPendiente(cliente, lineasStock, ventas)) return;
     if (lineasStock.length) {
       registrandoRef.current = true;
       let rStock;
@@ -21340,10 +21715,10 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
       items: its.length > 0
         ? its.map((it, i) => ({
             key: "e" + i + "_" + Date.now(),
-            nombre: it.nombre || it.descripcion || "",
+            nombre: lineaFacturaDeVenta(it).descripcion,
             prodId: it.prodId ?? null,
             qty: Number(it.qty ?? it.cantidad) || 1,
-            precioUnit: Number(it.precioUnit ?? it.precio) || 0,
+            precioUnit: precioUnitarioLinea(it),
             descPct: Number(it.descPct) || 0,
             categoria: it.categoria || it.area || v.area || "veterinaria",
             nota: it.nota || "",
@@ -21426,11 +21801,9 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
         .catch(e => console.warn("[FacturarEmpleado] error al guardar la edici\xF3n", e));
     };
     const ajustarStock = async () => {
-      if (dif.descontar.length) {
-        const r = await descontarStockVenta(dif.descontar);
-        if (!r.ok) { avisar(r.error || mensajeSinStock(r.faltantes), "error"); return false; }
-      }
-      if (dif.devolver.length) await devolverStockVenta(dif.devolver);
+      const r = await moverStockEdicion(dif, "venta de " + (actualizada.cliente || "un cliente"));
+      if (!r.ok) { avisar(r.error || mensajeSinStock(r.faltantes), "error"); return false; }
+      pedirConfirmarStockEdicion("Se edit\xF3 la venta de " + (actualizada.cliente || "un cliente") + " del " + (actualizada.fecha || "") + ".", o.items, o.fecha, r, inventario);
       return true;
     };
     ajustarStock().then((ok) => { if (ok) guardarVenta(); }).catch(() => avisar("No se pudo ajustar el inventario de la venta.", "error"));
@@ -26484,7 +26857,8 @@ function Agenda({ citas: citasArg = [], setCitas, deleteCita, clientes = [], ven
 
 const rootEl = document.getElementById("root");
 const appRoot = ReactDOM.createRoot(rootEl);
-appRoot.render(React.createElement(PetColinas));
+// ConfirmarStock va fuera de las pantallas: sale en admin, caja, doctora y groomer.
+appRoot.render(React.createElement(React.Fragment, null, React.createElement(PetColinas), React.createElement(ConfirmarStock)));
 
 </script>
 </body>
