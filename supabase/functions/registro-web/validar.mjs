@@ -4,12 +4,10 @@
 // Todo lo que llega aqui lo escribio alguien desde internet. Se acepta SOLO lo que esta
 // en las listas y se limpia lo demas, porque despues lo abre el personal en el panel.
 
-// Mismas listas que `registro/index.html` (registro-check.js falla si se separan).
-export const SERVICIOS = [
-  "Baño", "Corte completo", "Corte higiénico", "Uñas y pulido", "Desenrede", "Deslanado", "Baño medicado",
-  "Consulta veterinaria", "Vacunas", "Desparasitación", "Análisis de laboratorio", "Ecografía", "Cura de heridas",
-  "Antipulgas y garrapatas", "Alimento", "Accesorios",
-];
+import { GRUPOS, PRODUCTOS, SERVICIOS, nombreProducto, sirvePara } from "./catalogo.mjs";
+
+// Mismas listas que `registro/index.html` (registro-check.js falla si se separan). Los
+// servicios y productos estan en catalogo.mjs.
 export const CONDUCTA = [
   "Se pone nervioso con el secador", "Puede morder si le tocan las patas", "No se lleva bien con otros perros",
   "Necesita bozal con extraños", "Se orina cuando se emociona o se asusta", "Prefiere que lo atiendan en el suelo",
@@ -133,12 +131,17 @@ export function prepararRegistro(entrada, hoy) {
     const tamano = especie === "Perro" ? (TAMANOS[String(m.tamano)] || falla("Elige el tamaño de " + corto + "."))
       : especie === "Otro" ? "" : TAMANOS.pequeno;
     const nac = nacimiento(m.edad, hoy);
-    const servicios = varias(m.servicios, SERVICIOS);
+    const peso = Number(String(m.peso ?? "").replace(",", ".")), libras = peso > 0 && peso < 400 ? peso : 0;
+    // Solo lo que sirve para ESE animal: un antipulgas de perro nunca queda en la ficha de un gato.
+    const para = (x) => sirvePara(x, especie, especie === "Perro" ? String(m.tamano) : "");
+    const servicios = SERVICIOS.filter((s) => para(s) && Array.isArray(m.servicios) && m.servicios.includes(s.n));
+    const productos = PRODUCTOS.filter((x) => para(x) && Array.isArray(m.productos) && m.productos.includes(x.id));
+    const ninguno = Object.keys(GRUPOS).filter((g) => Array.isArray(m.ninguno) && m.ninguno.includes(g) &&
+      !(g === "productos" ? productos.length : servicios.some((s) => s.g === g)));
     const conducta = varias(m.conducta, CONDUCTA);
     const raza = limpiarNombre(m.raza, 60);
     const ester = una(m.esterilizado, ["si", "no", "nose"]);
     const vacunas = una(m.vacunas, VACUNAS);
-    const peso = Number(String(m.peso ?? "").replace(",", "."));
     const obs = [conducta.join(", "), limpiar(m.observaciones, 300)].filter(Boolean).join(". ");
 
     const f = { ...comunes, nombre_corto: corto, nombremascota: mascotaConApellido(corto, dueno), especie, sexo };
@@ -152,8 +155,10 @@ export function prepararRegistro(entrada, hoy) {
     // Lo que no tiene columna propia va a notas, con el formato que ya lee la bandeja de
     // inscripciones ("Nos conocio por:", "Servicio:").
     const partes = [
-      servicios.length && "Servicio: " + servicios.join(", "),
-      peso > 0 && peso < 400 && "Peso: " + Math.round(peso * 10) / 10 + " lb",
+      servicios.length && "Servicio: " + servicios.map((s) => s.n).join(", "),
+      productos.length && "Productos: " + productos.map((x) => nombreProducto(x, libras)).join(", "),
+      ninguno.length && "No le interesa: " + ninguno.map((g) => GRUPOS[g].toLowerCase()).join(", "),
+      libras && "Peso: " + Math.round(libras * 10) / 10 + " lb",
       vacunas && "Vacunas: " + vacunas,
       nac.nota, ester === "nose" && "Esterilizado: no sabe",
       "Emergencia: " + emergencia,
@@ -161,7 +166,7 @@ export function prepararRegistro(entrada, hoy) {
       fotos === "no" && "NO autoriza fotos en redes",
     ].filter(Boolean);
     f.notas = ["Nos conocio por: " + conocio, ...partes, "Formulario web, términos aceptados " + hoy].join(" | ");
-    f.resumen = partes.join(" / ").slice(0, 600);
+    f.resumen = partes.join(" / ").slice(0, 1200);
     return f;
   });
   return { telefono, fichas };

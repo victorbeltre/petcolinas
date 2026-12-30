@@ -16,23 +16,37 @@ try { new Function(script); } catch (e) { fallo("SINTAXIS de registro/index.html
 (async () => {
   const V = await import(pathToFileURL(path.resolve("supabase/functions/registro-web/validar.mjs")));
   // 2) Las listas de la página y las del servidor son las mismas.
-  const L = new Function(script.slice(script.indexOf("/* LISTAS"), script.indexOf("/* FIN LISTAS */")) + "return { SERVICIOS, CONDUCTA, CONOCIO, VACUNAS, MAX_MASCOTAS };")();
-  igual(Object.values(L.SERVICIOS).flat(), V.SERVICIOS, "servicios"); igual(L.CONDUCTA, V.CONDUCTA, "conducta");
+  const L = new Function(script.slice(script.indexOf("/* LISTAS"), script.indexOf("/* FIN LISTAS */")) + "return { GRUPOS, SERVICIOS, CONDUCTA, CONOCIO, VACUNAS, MAX_MASCOTAS };")();
+  const K = await import(pathToFileURL(path.resolve("supabase/functions/registro-web/catalogo.mjs")));
+  igual(L.SERVICIOS, K.SERVICIOS.map(({ n, g, i, para }) => ({ n, g, i, para })), "servicios"); igual(L.GRUPOS, K.GRUPOS, "grupos"); igual(L.CONDUCTA, V.CONDUCTA, "conducta");
   igual(L.CONOCIO, V.CONOCIO, "cómo nos conoció"); igual(L.VACUNAS, V.VACUNAS, "vacunas"); igual(L.MAX_MASCOTAS, V.MAX_MASCOTAS, "máximo de mascotas");
   // Los tamaños son los que entiende el CRM.
   const crm = fs.readFileSync("index.html", "utf8").match(/const TAMANO_OPTS = (\[[^\]]+\])/);
   igual(Object.values(V.TAMANOS), crm && new Function("return " + crm[1])(), "tamaños del CRM");
 
+  // Catálogo: cada cosa con su imagen, sin repetidos, y los precios tal cual salen del software.
+  for (const x of [...K.SERVICIOS, ...K.PRODUCTOS]) if (!fs.existsSync("registro/img/" + x.i)) fallo("falta la imagen " + x.i);
+  if (new Set(K.PRODUCTOS.map((x) => x.id)).size !== K.PRODUCTOS.length) fallo("hay dos productos con el mismo id");
+  const cat = K.catalogoPublico({ tarifas: { g2: 800, g3: "950", g4: 1150, g6: 750, v3: 1200, v4: 1500, v8: 1300, v1: 0 }, productos: { "MED-00019": 1770, "MED-00021": 1990, "MED-00045": 80, "ALI-00064": 1620 } });
+  const sv = (n) => cat.servicios.find((x) => x.n === n);
+  igual(sv("Baño").perro, { tam: { pequeno: 800, mediano: 950, grande: 1150 } }, "precio del baño por tamaño"); igual(sv("Baño").gato, null, "el baño de gato no tiene tarifa");
+  igual([sv("Vacunas").perro, sv("Vacunas").gato], [{ d: 1200 }, { d: 1300 }], "vacunas desde"); igual(sv("Corte completo").perro, { p: 750 }, "corte"); igual(sv("Consulta veterinaria").perro, null, "tarifa en 0 = sin precio");
+  igual(cat.productos.map((x) => [x.id, x.v.map((y) => y.p)]), [["nexgard", [1770, 1990]], ["zig-salmon", [1620]]], "solo sale lo que tiene precio y existencia, y nunca uno de receta (MED-00045)");
+  if (/MED-|ALI-/.test(JSON.stringify(cat))) fallo("el catálogo público no debe llevar códigos internos");
+  for (const x of K.PRODUCTOS) if (!x.para || !x.para.length || x.para.some((e) => !["Perro", "Gato"].includes(e))) fallo("todo producto debe decir para qué animal es: " + x.id);
+  for (const id of ["nexgard", "ferox", "adams-spot", "adams-collar", "garrapaticida"]) if (K.PRODUCTOS.find((x) => x.id === id).para.join() !== "Perro") fallo(id + " es SOLO para perros");
+
   // 3) Un dueño con dos mascotas.
   const base = () => ({ acepta: true, fotos: "no", dueno: { nombre: "Ana  Pérez Díaz", telefono: "1 (809) 555-1234", emergencia: "Luis 829-555-0000", email: " Ana@Gmail.com ", conocio: "Instagram" },
-    mascotas: [{ nombre: "Luna", especie: "Perro", raza: "Shih Tzu", tamano: "pequeno", sexo: "Hembra", edad: { modo: "edad", n: "2", unidad: "meses" }, esterilizado: "no", vacunas: "Pendientes", servicios: ["Vacunas", "Baño", "Inventado"], peso: "4,5" },
-      { nombre: "Michi", especie: "Gato", sexo: "Macho", edad: { modo: "nose" }, servicios: [] }] });
+    mascotas: [{ nombre: "Luna", especie: "Perro", raza: "Shih Tzu", tamano: "pequeno", sexo: "Hembra", edad: { modo: "edad", n: "2", unidad: "meses" }, esterilizado: "no", vacunas: "Pendientes", servicios: ["Vacunas", "Baño", "Inventado"], productos: ["nexgard", "feline", "zig-salmon", "x"], ninguno: ["productos"], peso: "44,5" },
+      { nombre: "Michi", especie: "Gato", sexo: "Macho", edad: { modo: "nose" }, servicios: ["Consulta veterinaria"], productos: ["nexgard", "ferox", "adams-spot"], ninguno: ["productos", "veterinaria", "peluqueria", "x"] }] });
   const r = V.prepararRegistro(base(), "2026-12-31"), [a, b] = r.fichas;
   igual(r.telefono, "809-555-1234", "teléfono"); igual(a.nombrepropietario, "Ana Pérez Díaz", "dueño"); igual(a.email, "ana@gmail.com", "correo");
   igual([a.nombremascota, b.nombremascota], ["Luna Pérez Díaz", "Michi Pérez Díaz"], "apellido del tutor");
   igual([a.telefono, a.nombrepropietario], [b.telefono, b.nombrepropietario], "las hermanas comparten dueño y teléfono");
   igual(a.tamano, "Pequeño (< 10 kg)", "tamaño"); igual(a.fechanacimiento, "2026-10-31", "fecha desde 2 meses");
-  igual(a.notas, "Nos conocio por: Instagram | Servicio: Baño, Vacunas | Peso: 4.5 lb | Vacunas: Pendientes | Edad aproximada: 2 meses | Emergencia: Luis 829-555-0000 | NO autoriza fotos en redes | Formulario web, términos aceptados 2026-12-31", "notas");
+  igual(a.notas, "Nos conocio por: Instagram | Servicio: Baño, Vacunas | Productos: NexGard Spectra 15.1 a 30 kg, Zignature Salmón | Peso: 44.5 lb | Vacunas: Pendientes | Edad aproximada: 2 meses | Emergencia: Luis 829-555-0000 | NO autoriza fotos en redes | Formulario web, términos aceptados 2026-12-31", "notas");
+  if (!/ \| Servicio: Consulta veterinaria \| No le interesa: baño y peluquería, farmacia y tienda \| /.test(b.notas) || /NexGard|Ferox|Adams/.test(b.notas)) fallo("un gato nunca lleva un antipulgas de perro, y Ninguno se anota: " + b.notas);
   igual(V.fechaDesdeEdad(1, "meses", "2027-03-31"), "2027-02-28", "mes corto"); igual(V.fechaDesdeEdad(1, "años", "2028-02-29"), "2027-02-28", "bisiesto");
   igual(V.fechaDesdeEdad(3, "semanas", "2027-01-05"), "2026-12-15", "semanas");
 
@@ -42,7 +56,7 @@ try { new Function(script); } catch (e) { fallo("SINTAXIS de registro/index.html
   const f = V.prepararRegistro(m, "2026-12-31").fichas[0], todo = JSON.stringify({ ...f, tamano: "" });
   if (/[<>`]|Guardado en CRM|Notificacion archivada|\\n|\u202e/.test(todo)) fallo("quedó texto peligroso: " + todo);
   if ("id" in f || "alertamedica" in f) fallo("el cliente no puede elegir el id ni la alerta médica");
-  if ((f.notas.match(/\|/g) || []).length !== 8) fallo("el cliente no puede partir las notas con |: " + f.notas);
+  if ((f.notas.match(/\|/g) || []).length !== 9) fallo("el cliente no puede partir las notas con |: " + f.notas);
 
   // 5) Lo incompleto se rechaza con un mensaje claro.
   for (const [que, cambio, re] of [

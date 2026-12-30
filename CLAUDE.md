@@ -169,6 +169,15 @@ direccion a proposito: quien recorte el enlace no cae en la pantalla de entrada 
   telefono y nombre): se llena SOLO lo vacio, se agrega una nota y sale un aviso en pc_avisos.
 - Servicios de interes van en notas como "Servicio: ..." (lo lee la bandeja Inscripciones). Las listas
   estan en la pagina Y en `validar.mjs`: `registro-check.js` falla si se separan.
+- CATALOGO (Victor, 30 dic, voz: precio e imagen en lo que se escoge, y opcion "Ninguno"): `catalogo.mjs`
+  dice que servicios y productos salen, su imagen (`registro/img`) y PARA QUE ANIMAL son. Los precios NO
+  estan escritos: GET a la funcion -> `pc_registro_web_precios` (pc_tarifas = "neto", e inventario con
+  existencia), maximo 5 minutos de atraso. Nunca salen costos, cantidades, codigos ni recetados: un producto
+  nuevo del inventario no aparece hasta ponerlo en `catalogo.mjs`. `para` es estricto en la pagina y en el
+  servidor: un antipulgas de perro JAMAS se le ofrece ni se le anota a un gato o conejo.
+  Peluqueria de gato: sin tarifa en el software -> "Precio al confirmar". Cada grupo pide escoger o "Ninguno".
+  En la ficha: "Servicio: ...", "Productos: ..." y "No le interesa: ...".
+  Imagenes: s- y p- son fotos (petcolinas.netlify.app y la tienda en prueba), d- son dibujos hechos aqui.
 - Topes: 20 envios por hora por conexion, 5 al dia por telefono, 150 al dia en total.
 - `validar.mjs` quita < > | y las marcas "Guardado en CRM"/"Notificacion archivada": un cliente que las
   escribiera esconderia su registro o meteria HTML en el panel. No aflojarlo.

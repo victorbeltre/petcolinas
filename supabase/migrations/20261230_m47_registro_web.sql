@@ -134,6 +134,19 @@ grant execute on function public.pc_registro_web_guardar(uuid, text, text, jsonb
 revoke all on function public.pc_registro_norm(text) from public, anon, authenticated;
 grant execute on function public.pc_registro_norm(text) to service_role;
 
+-- Precios vivos para la pagina. Solo precio de venta: ni costo, ni cuanta existencia hay, ni
+-- comisiones. La Edge Function saca de aqui unicamente lo que esta en catalogo.mjs.
+create or replace function public.pc_registro_web_precios()
+returns jsonb language sql stable set search_path = '' as $$
+  select jsonb_build_object(
+    'tarifas', (select coalesce(jsonb_object_agg(t.id, t.precio), '{}'::jsonb) from public.pc_tarifas t where t.precio > 0),
+    'productos', (select coalesce(jsonb_object_agg(i.codigo, i.precioventa), '{}'::jsonb) from public.pc_inventario i
+                   where i.codigo is not null and i.stock > 0 and i.precioventa > 0
+                     and coalesce(i.uso, '') not in ('muestra', 'operacion')))
+$$;
+revoke all on function public.pc_registro_web_precios() from public, anon, authenticated;
+grant execute on function public.pc_registro_web_precios() to service_role;
+
 -- ── DESPUES, no en esta migracion ───────────────────────────────────────────
 -- Cuando el formulario de Google se apague, quitar la puerta que quedo abierta para el
 -- Apps Script viejo (cualquiera con la llave publica puede meter fichas; M4):
