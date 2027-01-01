@@ -729,6 +729,15 @@ aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".
   pago el martes 8 dic (Naylan 13,125; Rissy 4,750; Alexander 25,000; Laura 30,000) del BOLSILLO DE UN
   SOCIO, no de PetColinas: metodo `socio`, SIN gasto (no toca Caja ni Gastos). En la ventana de pago,
   "Lo pago un socio" apaga "Anotar en Gastos" para cualquier tipo de pago.
+- REPORTE DE COMISIONES (1 ene 2027, Victor): boton "📄 Reporte de comisiones" en el cuadro de Alexander y
+  de Naylan, para el MES que se este viendo. PDF carta (`pdfComisionesNomina`) con fecha, cliente, servicio y
+  comision, los productos (su 5%) aparte, resumen por servicio y total. Es para mandarselo al colaborador:
+  NUNCA lleva precio, venta, costo, ganancia ni sueldo (render-check falla si sale). Las lineas son las
+  mismas de `resumen(emp).vts`, asi que el total es el de Nomina. El PDF se arma en el equipo y se comparte
+  como archivo: no se sube a ningun sitio ni se guarda. Solo LEE; no registra pagos.
+- TARIFA QUE SE NOMBRA PRIMERO (1 ene 2027): "Refuerzo anual ( consulta + muestra + vacunas: quintuple,
+  bordetella y rabia)" se pagaba como "Vacuna quintuple" (las dos tarifas tienen dos palabras y ganaba la
+  primera de la lista). Ahora, a igual largo, `tarifaDeServicioNomina` escoge la que se nombra primero.
 - Aylein, Leydeli y Valentina se quitaron de la lista (29 oct, Victor). Sus ventas no cambian.
 - Pagos viejos (`pc_pagos`, 20 filas hasta mar 2026) siguen como historial dentro de Nomina.
 

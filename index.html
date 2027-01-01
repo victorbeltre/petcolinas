@@ -15849,13 +15849,18 @@ function palabrasServicioNomina(t) {
   return normalizarTextoInv(t).split(" ").filter(Boolean).map((w) => w === "c" ? "con" : w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w)
     .filter((w) => !PALABRAS_VACIAS_NOMINA.has(w));
 }
+// A igual largo gana la que se nombra PRIMERO (1 ene 2027): "Refuerzo anual (consulta +
+// muestra + vacunas: quintuple...)" es un refuerzo anual; antes se pagaba como "Vacuna
+// quintuple", que tambien tiene dos palabras y estaba antes en la lista.
 function tarifaDeServicioNomina(nombre, tarifas) {
-  const vendido = new Set(palabrasServicioNomina(nombre));
-  let mejor = null, largo = 0;
+  const palabras = palabrasServicioNomina(nombre), vendido = new Set(palabras);
+  let mejor = null, largo = 0, donde = 0;
   for (const t of tarifas || []) {
     for (const forma of [t.servicio, ...(t.alias || [])]) {
       const ps = palabrasServicioNomina(forma);
-      if (ps.length && ps.length > largo && ps.every((w) => vendido.has(w))) { mejor = t; largo = ps.length; }
+      if (!ps.length || ps.length < largo || !ps.every((w) => vendido.has(w))) continue;
+      const pos = Math.min(...ps.map((w) => palabras.indexOf(w)));
+      if (ps.length > largo || pos < donde) { mejor = t; largo = ps.length; donde = pos; }
     }
   }
   return mejor;
@@ -15928,6 +15933,105 @@ function calcularQuincenaNomina({ base = 0, comisiones = 0, incentivos = 0, adel
   const r = (x) => Math.round((Number(x) || 0) * 100) / 100;
   const bruto = r(r(base) + r(comisiones) + r(incentivos));
   return { bruto, neto: r(bruto - r(adelantos) - r(descuentos)) };
+}
+// ─── REPORTE DE COMISIONES DEL MES (Victor, 1 ene 2027) ──────────────────────
+// Una hoja por colaborador para mandarsela al pagarle: fecha, cliente, servicio y SU
+// comision, con el total al final. NUNCA lleva el precio del servicio, ni la venta, el
+// costo o la ganancia de un producto, ni el sueldo. Las lineas son las mismas que suma
+// Nomina (`resumen(emp).vts`): el total no se calcula por otro lado. Solo LEE.
+function reporteComisionesNomina(emp, lineas, mes) {
+  const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+  const filas = (lineas || []).map((l, i) => ({ producto: l.tipo === "farmacia", fecha: l.fecha, cliente: String(l.cliente || "").replace(/\s+/g, " ").trim(),
+    servicio: String(l.servicio || "").replace(/\s+/g, " ").trim(), tarifa: l.tarifa || l.servicio || "", cant: Number(l.cant) || 1, comision: r2(l.comision), cubre: !!l.cubre, orden: i }))
+    .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.orden - b.orden);
+  const servicios = filas.filter((f) => !f.producto), productos = filas.filter((f) => f.producto);
+  const suma = (xs) => r2(xs.reduce((s, f) => s + f.comision, 0)), cuantos = (xs) => xs.reduce((s, f) => s + f.cant, 0);
+  const grupos = new Map();
+  servicios.forEach((f) => {
+    const cada = r2(f.comision / f.cant), k = f.tarifa + "|" + cada, g = grupos.get(k) || { servicio: f.tarifa, cada, cant: 0, total: 0 };
+    g.cant += f.cant; g.total = r2(g.total + f.comision); grupos.set(k, g);
+  });
+  return { nombre: emp.nombre || "", cargo: emp.cargo || "", mes, desde: mes + "-01", hasta: rangoPeriodoNomina(mes + "-Q2").hasta,
+    nombreMes: new Date(mes + "-15T12:00:00").toLocaleDateString("es-DO", { month: "long", year: "numeric" }),
+    servicios, productos, resumen: [...grupos.values()].sort((a, b) => b.total - a.total),
+    nServicios: cuantos(servicios), nProductos: cuantos(productos), totalServicios: suma(servicios), totalProductos: suma(productos), total: suma(filas) };
+}
+function nombreArchivoComisiones(rep) {
+  return ("Comisiones " + rep.nombre + " " + rep.nombreMes.replace(" de ", " ")).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, " ").trim() + ".pdf";
+}
+// PDF carta con texto real. `logo` = lo que devuelve cargarLogoPC() (o null).
+function pdfComisionesNomina(rep, logo) {
+  if (!window.jspdf) throw new Error("No se pudo cargar el generador de PDF. Recarga la página.");
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: "pt", format: "letter" });
+  const W = 612, M = 42, FIN = 738, verde = [26, 107, 58], tinta = [31, 35, 40], suave = [90, 100, 114], naranja = [242, 140, 40];
+  const num = (n) => dinero(n).replace("RD$ ", ""), mes = latinPDF(rep.nombreMes);
+  const letra = (estilo, tam, color) => { doc.setFont("helvetica", estilo); doc.setFontSize(tam); doc.setTextColor(...color); };
+  doc.setProperties({ title: nombreArchivoComisiones(rep).replace(/\.pdf$/, ""), author: "PetColinas" });
+  // Cabecera
+  if (logo) { const h = 60; doc.addImage(logo.url, "PNG", M, 30, h * logo.w / logo.h, h, "logo", "FAST"); }
+  else { letra("bold", 22, naranja); doc.text("Pet", M, 64); const w = doc.getTextWidth("Pet"); doc.setTextColor(...verde); doc.text("Colinas", M + w, 64); }
+  letra("bold", 18, verde); doc.text("Reporte de comisiones", W - M, 52, { align: "right" });
+  letra("bold", 12, tinta); doc.text(mes.charAt(0).toUpperCase() + mes.slice(1), W - M, 69, { align: "right" });
+  letra("normal", 8.5, suave); doc.text("Plaza Las Colinas, Santo Domingo Oeste \xB7 Tel. 809-752-6806", W - M, 83, { align: "right" });
+  doc.setDrawColor(...verde); doc.setLineWidth(1.5); doc.line(M, 98, W - M, 98);
+  // Quien, periodo y total
+  letra("normal", 8, suave); doc.text("COLABORADOR", M, 116); doc.text("PERÍODO", M + 235, 116); doc.text("TOTAL DE COMISIONES", W - M, 116, { align: "right" });
+  letra("bold", 13, tinta); doc.text(latinPDF(rep.nombre), M, 132);
+  letra("normal", 10, tinta); doc.text("Del " + fechaCorta(rep.desde) + " al " + fechaCorta(rep.hasta), M + 235, 132);
+  letra("bold", 13, verde); doc.text(dinero(rep.total), W - M, 132, { align: "right" });
+  letra("normal", 9, suave); doc.text(latinPDF(rep.cargo), M, 145);
+  let y = 166;
+  const nuevaPagina = () => {
+    doc.addPage(); letra("normal", 8.5, suave);
+    doc.text(latinPDF("Comisiones de " + rep.nombre + " \xB7 " + rep.nombreMes), M, 36); y = 46;
+  };
+  // Tabla que repite su encabezado en cada hoja. cols: [titulo, ancho, derecha?]
+  const tabla = (titulo, nota, cols, filas, total) => {
+    const xs = []; cols.reduce((x, c) => { xs.push(x); return x + c[1]; }, M);
+    const celda = (i, t, yy) => cols[i][2] ? doc.text(t, xs[i] + cols[i][1] - 7, yy, { align: "right" }) : doc.text(t, xs[i] + 7, yy);
+    const encabezado = () => {
+      doc.setFillColor(...verde); doc.rect(M, y, W - 2 * M, 18, "F"); letra("bold", 8.5, [255, 255, 255]);
+      cols.forEach((c, i) => celda(i, c[0], y + 12)); y += 18;
+    };
+    if (y + 70 > FIN) nuevaPagina();
+    letra("bold", 11.5, tinta); doc.text(titulo, M, y + 10);
+    if (nota) { const w = doc.getTextWidth(titulo); letra("normal", 8.5, suave); doc.text(nota, M + w + 8, y + 10); }
+    y += 18; encabezado();
+    filas.forEach((f, n) => {
+      letra("normal", 9, tinta);
+      const partes = f.map((t, i) => cols[i][2] ? [String(t)] : doc.splitTextToSize(latinPDF(t), cols[i][1] - 12)), alto = Math.max(...partes.map((p) => p.length)) * 10.5 + 5;
+      if (y + alto > FIN) { nuevaPagina(); encabezado(); letra("normal", 9, tinta); }
+      if (n % 2) { doc.setFillColor(245, 248, 246); doc.rect(M, y, W - 2 * M, alto, "F"); }
+      partes.forEach((p, i) => p.forEach((t, k) => celda(i, t, y + 11 + k * 10.5)));
+      y += alto;
+    });
+    if (total) {
+      if (y + 20 > FIN) nuevaPagina();
+      doc.setDrawColor(...verde); doc.setLineWidth(0.8); doc.line(M, y, W - M, y);
+      letra("bold", 9.5, verde); doc.text(total[0], M + 7, y + 13); doc.text(num(total[1]), W - M - 7, y + 13, { align: "right" }); y += 20;
+    }
+    y += 14;
+  };
+  const conCant = (f) => (f.cant > 1 ? f.cant + " x " : "") + f.servicio + (f.cubre ? " (cubrió el servicio)" : "");
+  const detalle = (fs) => fs.map((f) => [fechaCorta(f.fecha), f.cliente || "Sin nombre", conCant(f), num(f.comision)]);
+  const cols = (t) => [["Fecha", 66], ["Cliente", 168], [t, 206], ["Comisión (RD$)", 88, true]];
+  if (rep.servicios.length) tabla("Servicios realizados", "", cols("Servicio"), detalle(rep.servicios), ["Total por servicios (" + rep.nServicios + ")", rep.totalServicios]);
+  if (rep.productos.length) tabla("Productos vendidos", "5% de la ganancia de cada producto", cols("Producto"), detalle(rep.productos), ["Total por productos (" + rep.nProductos + ")", rep.totalProductos]);
+  if (rep.resumen.length) tabla("Resumen por servicio", "", [["Servicio", 268], ["Cantidad", 70, true], ["Por servicio (RD$)", 110, true], ["Total (RD$)", 80, true]],
+    rep.resumen.map((g) => [g.servicio, g.cant, num(g.cada), num(g.total)]), null);
+  // Total y firmas, siempre juntos
+  if (y + 110 > FIN) nuevaPagina();
+  doc.setFillColor(...verde); doc.roundedRect(M, y, W - 2 * M, 32, 5, 5, "F");
+  letra("bold", 13, [255, 255, 255]); doc.text("TOTAL DE COMISIONES", M + 12, y + 21); doc.text(dinero(rep.total), W - M - 12, y + 21, { align: "right" });
+  y += 84; doc.setDrawColor(150, 158, 166); doc.setLineWidth(0.7);
+  [[M + 10, rep.nombre], [W - M - 210, "Administración PetColinas"]].forEach(([x, t]) => { doc.line(x, y, x + 200, y); letra("normal", 9, suave); doc.text(latinPDF(t), x + 100, y + 13, { align: "center" }); });
+  const pags = doc.getNumberOfPages();
+  for (let p = 1; p <= pags; p++) {
+    doc.setPage(p); letra("normal", 8, suave);
+    doc.text("PetColinas \xB7 Generado el " + fechaCorta(fechaLocal()), M, 766); doc.text("Página " + p + " de " + pags, W - M, 766, { align: "right" });
+  }
+  return doc;
 }
 const NOMINA_TIPOS = { quincena: ["Quincena", "#1a6b3a"], adelanto: ["Adelanto", "#b45309"], incentivo: ["Incentivo", "#7c3aed"], comision: ["Comisi\xF3n", "#1a4fa0"], descuento: ["Descuento", "#b42318"], regalia: ["Regal\xEDa pascual", "#0e7490"] };
 // Pagos de nomina anotados A MANO en Gastos (Victor, 29 oct: "si detectas que en
@@ -16228,6 +16332,8 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
   const [mes, setMes] = useState(() => fechaLocal().slice(0, 7));
   const [modal, setModal] = useState(null);       // { tipo, emp, periodo, ... }
   const [verEmp, setVerEmp] = useState(null);
+  const [verRep, setVerRep] = useState(null);     // colaborador con el reporte de comisiones abierto
+  const logoRep = useRef(undefined);
   const [editEmp, setEditEmp] = useState(null);
   const [cambio, setCambio] = useState(null);
   const [verTarifas, setVerTarifas] = useState(false);
@@ -16405,6 +16511,24 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
     catch (e) { avisar(e.message, "error"); }
   };
   const salir = () => { supaRPC("pc_nomina_cerrar", { p_token: token }).catch(() => {}); bloquear(""); };
+  // El logo se busca al abrir el reporte: asi el toque en "Enviar PDF" abre de una vez el
+  // menu de compartir (el telefono lo bloquea si hay que esperar por la red).
+  const abrirReporte = (emp) => {
+    setVerRep(verRep === emp.id ? null : emp.id);
+    if (logoRep.current === undefined) cargarLogoPC().then((l) => { logoRep.current = l; });
+  };
+  const sacarReporte = async (rep, como) => {
+    const ventana = como === "ver" ? window.open("", "_blank") : null;
+    try {
+      const doc = pdfComisionesNomina(rep, logoRep.current !== undefined ? logoRep.current : await cargarLogoPC()), nombre = nombreArchivoComisiones(rep);
+      if (como === "ver" && ventana) ventana.location.href = URL.createObjectURL(doc.output("blob"));
+      else if (como === "enviar") {
+        const archivo = new File([doc.output("blob")], nombre, { type: "application/pdf" });
+        if (navigator.canShare && navigator.canShare({ files: [archivo] })) await navigator.share({ files: [archivo], title: nombre.replace(/\.pdf$/, "") }).catch(() => {});
+        else { doc.save(nombre); avisar("Este equipo no permite enviar directo: se descargó el PDF para que lo adjuntes.", "ok"); }
+      } else doc.save(nombre);
+    } catch (e) { if (ventana) ventana.close(); avisar(e.message || String(e), "error"); }
+  };
 
   const enlazados = new Set((datos.movimientos || []).map((m) => String(m.gasto_id || "")).filter(Boolean));
   const detectados = (gastos || []).filter((g) => !enlazados.has(String(g.id)) && !ignorados.includes(String(g.id)))
@@ -16612,7 +16736,24 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
             E("button", { className: "pc-btn-suave", onClick: () => setModal({ tipo: "incentivo", emp, monto: "", fecha: fechaLocal(), metodo: "efectivo", nota: "", gasto: true, ahora: false }) }, "Incentivo"),
             String(mes).slice(5, 7) === "12" && E("button", { className: "pc-btn-suave", onClick: () => setModal({ tipo: "regalia", emp, monto: "", fecha: fechaLocal(), metodo: "transferencia", nota: "", gasto: true }) }, "Regal\xEDa"),
             E("button", { className: "pc-btn-suave", onClick: () => setVerEmp(verEmp === emp.id ? null : emp.id) }, verEmp === emp.id ? "Cerrar" : "Historial"),
-            E("button", { className: "pc-btn-suave", onClick: () => setEditEmp({ ...emp, sueldo_mensual: String(emp.sueldo_mensual) }) }, "Editar")),
+            E("button", { className: "pc-btn-suave", onClick: () => setEditEmp({ ...emp, sueldo_mensual: String(emp.sueldo_mensual) }) }, "Editar"),
+            conCom && E("button", { className: "pc-btn-suave", "aria-expanded": verRep === emp.id, onClick: () => abrirReporte(emp), style: { color: "#1a4fa0", fontWeight: 700 } }, "📄 Reporte de comisiones")),
+          conCom && verRep === emp.id && (() => {
+            const rep = reporteComisionesNomina(emp, r.vts, mes), corto = { ...btnV, padding: "8px 14px", fontSize: 13 };
+            return E("div", { className: "pc-rep-comisiones", style: { marginTop: 12, border: "1px solid #c9d8ef", background: "#f6f9ff", borderRadius: 10, padding: 12 } },
+              E("div", { style: { fontWeight: 700, fontSize: 14 } }, "Comisiones de " + rep.nombreMes),
+              rep.servicios.length + rep.productos.length === 0
+                ? E("div", { style: { fontSize: 13, color: C.suave, marginTop: 4 } }, "No hay comisiones en este mes. Para ver otro, usa las flechas ‹ › de arriba.")
+                : E(React.Fragment, null,
+                  E("div", { style: { fontSize: 13, margin: "4px 0 2px" } }, rep.nServicios + " servicio" + (rep.nServicios === 1 ? "" : "s") + (rep.nProductos ? " y " + rep.nProductos + " producto" + (rep.nProductos === 1 ? "" : "s") : "") + " \xB7 total ", E("b", { style: { color: "#1a4fa0" } }, dinero(rep.total))),
+                  E("div", { style: { fontSize: 12, color: C.suave } }, "Sale con fecha, cliente, servicio y comisión. No lleva precios ni sueldo."),
+                  mes >= fechaLocal().slice(0, 7) && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "El mes no ha terminado: el reporte lleva lo anotado hasta hoy."),
+                  r.sinCosto.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "Fuera del total por no tener costo: " + r.sinCosto.map((l) => l.servicio).join(", ") + ". Escribe el costo en Historial si llevan comisión."),
+                  E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 } },
+                    E("button", { onClick: () => sacarReporte(rep, "enviar"), style: corto }, "Enviar PDF"),
+                    E("button", { className: "pc-btn-suave", onClick: () => sacarReporte(rep, "ver") }, "Ver o imprimir"),
+                    E("button", { className: "pc-btn-suave", onClick: () => sacarReporte(rep, "bajar") }, "Descargar"))));
+          })(),
           verEmp === emp.id && E("div", { style: { marginTop: 12, borderTop: "1px solid " + C.borde, paddingTop: 10 } },
             r.vts.length > 0 && E("div", { style: { marginBottom: 10 } },
               E("div", { style: { fontSize: 12, fontWeight: 700, color: C.suave, marginBottom: 4 } }, "Comisiones de " + nombreMes),

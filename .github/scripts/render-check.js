@@ -518,14 +518,16 @@ render("ModalHemograma (foto)", sandbox.ModalHemograma, {
   const SPEC = { propietario: "Ana Diaz", mascota: "Rocky", producto: "NexGard Spectra", tipo: "desparasitacion", frecuencia: 35, ultimaFecha: "2026-10-23", proximaFecha: "2026-11-27" };
   const FER = { propietario: "Ana Diaz", mascota: "Rocky", producto: "Ferox", tipo: "antipulgas", frecuencia: 90, ultimaFecha: "2026-10-23", proximaFecha: "2027-01-23" };
   const ms = m(SPEC, "2026-11-24"), mf = m(FER, "2027-01-20");
-  ["Hola Ana!", "Rocky", "NexGard Spectra", "23 de octubre", "desparasita por dentro y por fuera", "efecto de 35 d\u00EDas", "es el 27 de noviembre (en 3 d\u00EDas)", "PetColinas"].forEach((x) => { if (!ms.includes(x)) fallo('mensaje de Spectra: falta "' + x + '" en: ' + ms); });
-  ["Hola Ana!", "Ferox", "pulgas y garrapatas", "dura 3 meses", "protege por fuera", "desparasitaci\u00F3n interna es aparte", "es el 23 de enero de 2027"].forEach((x) => { if (!mf.includes(x)) fallo('mensaje de Ferox: falta "' + x + '" en: ' + mf); });
+  // El mensaje dice el ano solo si no es el actual: lo esperado depende de cuando corre la prueba.
+  const delAno = (y) => y === new Date().getFullYear() ? "" : " de " + y;
+  ["Hola Ana!", "Rocky", "NexGard Spectra", "23 de octubre", "desparasita por dentro y por fuera", "efecto de 35 d\u00EDas", "es el 27 de noviembre" + delAno(2026) + " (en 3 d\u00EDas)", "PetColinas"].forEach((x) => { if (!ms.includes(x)) fallo('mensaje de Spectra: falta "' + x + '" en: ' + ms); });
+  ["Hola Ana!", "Ferox", "pulgas y garrapatas", "dura 3 meses", "protege por fuera", "desparasitaci\u00F3n interna es aparte", "es el 23 de enero" + delAno(2027)].forEach((x) => { if (!mf.includes(x)) fallo('mensaje de Ferox: falta "' + x + '" en: ' + mf); });
   if (/por dentro y por fuera/.test(mf)) fallo("Ferox solo protege por fuera: su mensaje NO debe decir que desparasita por dentro: " + mf);
   if (/pulgas|garrapatas/.test(ms)) fallo("Spectra desparasita por dentro y por fuera: su mensaje no debe presentarse como solo antipulgas: " + ms);
   if (!m(SPEC, "2026-11-27").includes("es hoy") || !m(SPEC, "2026-11-26").includes("es ma\u00F1ana")) fallo("el mensaje debe decir 'es hoy' / 'es ma\u00F1ana'");
   if (!m(SPEC, "2026-11-28").includes("se venci\u00F3 hace 1 d\u00EDa") || !m(SPEC, "2026-12-04").includes("hace 7 d\u00EDas")) fallo("vencido: singular y plural");
   const gen = m({ propietario: "Ana", mascota: "Rocky", producto: "Desparasitante", tipo: "desparasitacion", frecuencia: 30, ultimaFecha: "2026-10-23", proximaFecha: "2026-11-23" }, "2026-11-20");
-  if (/con Desparasitante/.test(gen) || !gen.includes("se desparasit\u00F3 el 23 de octubre (el tratamiento dura 1 mes)")) fallo("sin producto el mensaje no debe decir 'con Desparasitante': " + gen);
+  if (/con Desparasitante/.test(gen) || !gen.includes("se desparasit\u00F3 el 23 de octubre" + delAno(2026) + " (el tratamiento dura 1 mes)")) fallo("sin producto el mensaje no debe decir 'con Desparasitante': " + gen);
   const sinDueno = m({ propietario: "", mascota: "Luna", producto: "Frontline", tipo: "antipulgas", frecuencia: 35, ultimaFecha: "2026-10-23", proximaFecha: "2026-11-27" }, "2026-11-25");
   if (!sinDueno.startsWith("Hola! ") || !sinDueno.includes("35 d\u00EDas")) fallo("mensaje sin due\u00F1o mal armado: " + sinDueno);
   // El WhatsApp de Seguimientos usa el mensaje nuevo, y los otros tipos siguen igual.
@@ -819,6 +821,31 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
   const td = (n) => (enVM("tarifaDeServicioNomina")(n, tar) || {}).id;
   if (td("baño pequeño") !== 1 || td("Baño pequeño c/línea") !== 2 || td("Corte de uñas felino") !== 4 || td("Corte de uñas") !== 3
       || td("Muestra/diagnóstico") !== 5 || td("Coprológico") !== undefined) fallo("tarifaDeServicioNomina: plurales, c/línea, la tarifa más larga gana, sin inventar");
+  // A igual largo gana la que se nombra primero: el refuerzo anual que lista sus vacunas no es "Vacuna quintuple".
+  const tarV = [{ id: 1, servicio: "Vacuna qu\u00EDntuple" }, { id: 2, servicio: "Vacuna rabia" }, { id: 3, servicio: "Consulta" }, { id: 4, servicio: "Refuerzo anual" }];
+  const refuerzo = "Refuerzo anual ( consulta + muestra + vacunas: quintuple, bordetella y rabia)";
+  [tarV, [...tarV].reverse()].forEach((lista) => {
+    const q1 = (n) => (enVM("tarifaDeServicioNomina")(n, lista) || {}).id;
+    if (q1(refuerzo) !== 4 || q1("Vacuna quintuple") !== 1 || q1("Refuerzo anual canino") !== 4 || q1("Consulta") !== 3) fallo("el refuerzo anual que lista sus vacunas se paga como refuerzo anual");
+  });
+  // Reporte de comisiones del mes (1 ene 2027): cliente, servicio y comision; jamas precio, costo ni sueldo.
+  const lin = [
+    { tipo: "farmacia", fecha: "2026-12-10", cliente: "Luna", servicio: "NexGard", cant: 1, venta: 7771, costo: 6661, ganancia: 1110, comision: 55.5 },
+    { tipo: "servicio", fecha: "2026-12-20", cliente: "", servicio: "Ba\u00F1o peque\u00F1o", tarifa: "Ba\u00F1os peque\u00F1os", cant: 2, comision: 20 },
+    { tipo: "servicio", fecha: "2026-12-02", cliente: "Coco  Ruiz", servicio: "Ba\u00F1o peque\u00F1o", tarifa: "Ba\u00F1os peque\u00F1os", cant: 1, comision: 10, cubre: true }];
+  const rp = enVM("reporteComisionesNomina")({ nombre: "Ana P\u00E9rez", cargo: "Groomer", sueldo_mensual: 99123 }, lin, "2026-12");
+  if (rp.total !== 85.5 || rp.totalServicios !== 30 || rp.totalProductos !== 55.5 || rp.nServicios !== 3 || rp.hasta !== "2026-12-31") fallo("reporte de comisiones: totales " + JSON.stringify(rp));
+  if (rp.servicios[0].cliente !== "Coco Ruiz" || rp.resumen.length !== 1 || rp.resumen[0].cant !== 3 || rp.resumen[0].cada !== 10) fallo("reporte de comisiones: orden por fecha y resumen por servicio");
+  if (/7771|6661|1110|99123/.test(JSON.stringify(rp))) fallo("el reporte de comisiones NO lleva precio, costo, ganancia ni sueldo");
+  if (enVM("nombreArchivoComisiones")(rp) !== "Comisiones Ana Perez diciembre 2026.pdf") fallo("nombre del PDF de comisiones: " + enVM("nombreArchivoComisiones")(rp));
+  const textos = [];
+  sandbox.jspdf = { jsPDF: function () { return new Proxy({}, { get: (_, k) => k === "text" ? (t) => textos.push([].concat(t).join(" ")) : k === "splitTextToSize" ? (t) => [String(t)]
+    : k === "getTextWidth" ? () => 10 : k === "getNumberOfPages" ? () => 1 : () => {} }); } };
+  enVM("pdfComisionesNomina")(rp, null);
+  delete sandbox.jspdf;
+  const hoja = textos.join("\n");
+  ["Ana P\u00E9rez", "Coco Ruiz", "Sin nombre", "2 x Ba\u00F1o peque\u00F1o", "(cubri\u00F3 el servicio)", "55.50", "RD$ 85.50", "Del 01/12/2026 al 31/12/2026"].forEach((t) => { if (!hoja.includes(t)) fallo("PDF de comisiones: falta " + t); });
+  if (/7,?771|6,?661|1,?110|99,?123|undefined|NaN/.test(hoja)) fallo("PDF de comisiones: sale un precio, un costo, el sueldo o un dato vacio");
   const cn = enVM("comisionesNominaPorTarifa")([
     { fecha: "2026-10-20", area: "grooming", recibidopor: "Naylan Perez", items: [{ nombre: "3x Baño pequeño" }, { nombre: "(2) Baño pequeño" }, { nombre: "Baño pequeño c/línea", qty: 1 }] },
     { fecha: "2026-10-21", area: "veterinaria", items: [{ nombre: "Muestra/diagnóstico", qty: 2 }, { nombre: "Coprológico" }, { nombre: "NexGard", area: "farmacia" }] },
