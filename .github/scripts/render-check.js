@@ -832,7 +832,7 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
   const lin = [
     { tipo: "farmacia", fecha: "2026-12-10", cliente: "Luna", servicio: "NexGard", cant: 1, venta: 7771, costo: 6661, ganancia: 1110, comision: 55.5 },
     { tipo: "servicio", fecha: "2026-12-20", cliente: "", servicio: "Ba\u00F1o peque\u00F1o", tarifa: "Ba\u00F1os peque\u00F1os", cant: 2, comision: 20 },
-    { tipo: "servicio", fecha: "2026-12-02", cliente: "Coco  Ruiz", servicio: "Ba\u00F1o peque\u00F1o", tarifa: "Ba\u00F1os peque\u00F1os", cant: 1, comision: 10, cubre: true }];
+    { tipo: "servicio", fecha: "2026-12-02", cliente: "Coco  Ruiz", servicio: "Ba\u00F1o peque\u00F1o", tarifa: "Ba\u00F1os peque\u00F1os", cant: 1, comision: 10, cubre: true, cobrada: "2026-12-28" }];
   const rp = enVM("reporteComisionesNomina")({ nombre: "Ana P\u00E9rez", cargo: "Groomer", sueldo_mensual: 99123 }, lin, "2026-12");
   if (rp.total !== 85.5 || rp.totalServicios !== 30 || rp.totalProductos !== 55.5 || rp.nServicios !== 3 || rp.hasta !== "2026-12-31") fallo("reporte de comisiones: totales " + JSON.stringify(rp));
   if (rp.servicios[0].cliente !== "Coco Ruiz" || rp.resumen.length !== 1 || rp.resumen[0].cant !== 3 || rp.resumen[0].cada !== 10) fallo("reporte de comisiones: orden por fecha y resumen por servicio");
@@ -844,6 +844,17 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
     { inventario: [], costosManual: { collar: 100 }, vendedores: [{ id: 1, clave: "ana", soloServicios: solo }, { id: 2, clave: "eva" }] }).porEmpleado;
   const conP = motor(false), sinP = motor(true);
   if (conP[1].total !== 20 || conP[1].sinCosto.length !== 1 || sinP[1].total !== 10 || sinP[1].sinCosto.length || sinP[1].lineas.some((l) => l.tipo === "farmacia") || sinP[2].total !== 10 || conP[2].total !== 10) fallo("solo servicios: los productos no suman " + JSON.stringify([conP, sinP]));
+  // Solo lo cobrado paga comision (1 ene 2027). Ventas desde dic 2026: cuentan en el mes en que entro el ultimo pago; las de antes, en su mes.
+  const tb = [{ id: 1, empleado_id: 1, servicio: "Ba\u00F1o peque\u00F1o", comision: 10 }];
+  const vt = (id, fecha, formapago, abonos) => ({ id, fecha, area: "grooming", cliente: "C" + id, total: 800, formapago, abonos: abonos || [], abonado: (abonos || []).reduce((s, a) => s + a.monto, 0), items: [{ nombre: "Ba\u00F1o peque\u00F1o", area: "grooming", subtotal: 800 }] });
+  const ab = (fecha, monto) => ({ fecha, monto, forma: "efectivo" });
+  const vc = [vt(1, "2026-12-05", "efectivo"), vt(2, "2026-12-06", "Pago pendiente"), vt(3, "2026-12-07", "Pago pendiente", [ab("2026-12-07", 500)]), vt(4, "2026-12-08", "efectivo", [ab("2026-12-08", 300), ab("2027-01-04", 500)]),
+    vt(5, "2026-12-09", "efectivo", [ab("2026-12-20", 800)]), vt(6, "2026-10-09", "efectivo", [ab("2026-11-03", 800)]), vt(7, "2026-10-10", "Pago pendiente")];
+  const mesDe = (m) => (enVM("comisionesNominaPorTarifa")(vc, tb, m + "-01", m + "-31", { inventario: [], vendedores: [{ id: 1, clave: "ana" }] }).porEmpleado[1]) || { total: 0, lineas: [], sinCobrar: [] };
+  const d12 = mesDe("2026-12"), e01 = mesDe("2027-01"), o10 = mesDe("2026-10"), n11 = mesDe("2026-11");
+  if (d12.total !== 20 || d12.sinCobrar.length !== 2 || e01.total !== 10 || e01.lineas[0].cobrada !== "2027-01-04" || e01.sinCobrar.length || o10.total !== 10 || o10.sinCobrar.length !== 1 || n11.total !== 0) fallo("solo lo cobrado paga comision " + JSON.stringify([d12, e01, o10, n11]));
+  const todos = ["2026-10", "2026-11", "2026-12", "2027-01"].flatMap((m) => mesDe(m).lineas.map((l) => l.ventaId));
+  if (todos.length !== new Set(todos).size || todos.length !== 4) fallo("una venta cobrada paga comision UNA vez, en un solo mes: " + todos);
   // En Ventas, un producto a nombre de Alexander no muestra comision; lo demas se ve como esta guardado.
   const cv = enVM("comisionDeVenta");
   if (cv({ area: "farmacia", recibidopor: "Alexander Ram\u00EDrez", comision: 50 }) !== 0 || cv({ area: "farmacia", recibidopor: "Alexander + Naylan", comision: 50 }) !== 50 || cv({ area: "farmacia", recibidopor: "Naylan", comision: 50 }) !== 50
@@ -859,7 +870,7 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
   enVM("pdfComisionesNomina")(rp, null);
   delete sandbox.jspdf;
   const hoja = textos.join("\n");
-  ["Ana P\u00E9rez", "Coco Ruiz", "Sin nombre", "2 x Ba\u00F1o peque\u00F1o", "(cubri\u00F3 el servicio)", "55.50", "RD$ 85.50", "Del 01/12/2026 al 31/12/2026"].forEach((t) => { if (!hoja.includes(t)) fallo("PDF de comisiones: falta " + t); });
+  ["Ana P\u00E9rez", "Coco Ruiz", "Sin nombre", "2 x Ba\u00F1o peque\u00F1o", "(cubri\u00F3 el servicio)", "(cobrado el 28/12/2026)", "55.50", "RD$ 85.50", "Del 01/12/2026 al 31/12/2026"].forEach((t) => { if (!hoja.includes(t)) fallo("PDF de comisiones: falta " + t); });
   if (/7,?771|6,?661|1,?110|99,?123|undefined|NaN/.test(hoja)) fallo("PDF de comisiones: sale un precio, un costo, el sueldo o un dato vacio");
   const cn = enVM("comisionesNominaPorTarifa")([
     { fecha: "2026-10-20", area: "grooming", recibidopor: "Naylan Perez", items: [{ nombre: "3x Baño pequeño" }, { nombre: "(2) Baño pequeño" }, { nombre: "Baño pequeño c/línea", qty: 1 }] },

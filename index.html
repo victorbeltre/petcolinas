@@ -15883,14 +15883,34 @@ function tarifaDeServicioNomina(nombre, tarifas) {
 // NO se inventa: la linea queda "sin costo" para escribirlo a mano en Nomina.
 // Las cortesias no generan comision (ni servicio ni producto).
 const NOMINA_PCT_FARMACIA = 0.05;
+// SOLO PAGA COMISION LO COBRADO (Victor, 1 ene 2027): "es un dinero que no ha ingresado, por
+// ende no se debe pagar". Una venta con saldo pendiente no suma; cuando se salda, suma entera
+// en el mes en que entro el ultimo pago. El cambio de mes es solo para ventas desde dic 2026:
+// las de antes ya se pagaron en su mes, y moverlas las haria salir otra vez como por pagar.
+// Si se marco pagada a mano, sin fecha de cobro, cuenta en el mes de la venta.
+const NOMINA_COBRO_DESDE = "2026-12-01";
+function fechaComisionNomina(v) {
+  if (!v || !v.fecha || esPagoPendiente(v)) return "";
+  const dia = String(v.fecha).slice(0, 10);
+  if (dia < NOMINA_COBRO_DESDE) return dia;
+  let falta = Number(v.total) || 0;
+  const pagos = abonosDe(v).filter((a) => a && a.fecha).map((a) => ({ f: String(a.fecha).slice(0, 10), m: Number(a.monto) || 0 })).sort((a, b) => a.f.localeCompare(b.f));
+  for (const p of pagos) { falta = redondeo2(falta - p.m); if (falta <= 0.5) return p.f > dia ? p.f : dia; }
+  return dia;
+}
 function comisionesNominaPorTarifa(ventas, tarifas, desde, hasta, opts = {}) {
   const inv = opts.inventario || [], vend = opts.vendedores || [], manual = opts.costosManual || {};
   const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
   const porEmpleado = {}, sinTarifa = {};
   let cortesias = 0;
-  const de = (id) => porEmpleado[id] || (porEmpleado[id] = { total: 0, lineas: [], sinCosto: [] });
+  const de = (id) => porEmpleado[id] || (porEmpleado[id] = { total: 0, lineas: [], sinCosto: [], sinCobrar: [] });
   for (const v of ventas || []) {
-    if (!v.fecha || v.fecha < desde || v.fecha > hasta) continue;
+    if (!v.fecha) continue;
+    // Sin cobrar: se mira en el mes de la venta solo para avisar cuanto queda fuera.
+    const pendiente = esPagoPendiente(v), dia = pendiente ? String(v.fecha).slice(0, 10) : fechaComisionNomina(v);
+    if (dia < desde || dia > hasta) continue;
+    const cobrada = !pendiente && dia.slice(0, 7) !== String(v.fecha).slice(0, 7) ? dia : "";
+    const sumar = (e, linea) => { if (pendiente) { e.sinCobrar.push(linea); return; } e.total = r2(e.total + linea.comision); e.lineas.push(cobrada ? { ...linea, cobrada } : linea); };
     const items = Array.isArray(v.items) && v.items.length ? v.items : [{ nombre: v.servicio || v.descripcion || "", area: v.area }];
     for (const it of items) {
       let nombre = String(it.nombre || it.servicio || it.descripcion || "").trim(), cant = Number(it.qty || it.cantidad) || 1;
@@ -15910,8 +15930,7 @@ function comisionesNominaPorTarifa(ventas, tarifas, desde, hasta, opts = {}) {
         // quien lo hizo, con el monto de la tarifa del servicio.
         const hizo = it.realizadoPor ? vend.find((x) => x.clave && normalizarTextoInv(it.realizadoPor).split(" ").includes(x.clave)) : null;
         const e = de(hizo ? hizo.id : t.empleado_id);
-        e.total = r2(e.total + monto);
-        e.lineas.push({ tipo: "servicio", fecha: v.fecha, cliente: v.cliente || "", servicio: nombre, tarifa: t.servicio, cant, comision: monto,
+        sumar(e, { tipo: "servicio", fecha: v.fecha, cliente: v.cliente || "", servicio: nombre, tarifa: t.servicio, cant, comision: monto,
           ventaId: v.id, idx: items === v.items ? items.indexOf(it) : -1, realizadoPor: it.realizadoPor || "", cubre: !!(hizo && hizo.id !== t.empleado_id), duenoTarifa: t.empleado_id });
         continue;
       }
@@ -15929,10 +15948,9 @@ function comisionesNominaPorTarifa(ventas, tarifas, desde, hasta, opts = {}) {
         const costoInv = prod ? Number(prod.costo || prod.precioCompra) || 0 : 0;
         const costoU = costoInv > 0 ? costoInv : manual[clave] != null && manual[clave] !== "" && isFinite(Number(manual[clave])) ? Number(manual[clave]) : null;
         const e = de(quien.id);
-        if (costoU == null) { e.sinCosto.push({ fecha: v.fecha, cliente: v.cliente || "", servicio: nombre, cant, venta, clave }); continue; }
+        if (costoU == null) { if (!pendiente) e.sinCosto.push({ fecha: v.fecha, cliente: v.cliente || "", servicio: nombre, cant, venta, clave }); continue; }
         const ganancia = Math.max(0, r2(venta - costoU * cant)), monto = r2(ganancia * NOMINA_PCT_FARMACIA);
-        e.total = r2(e.total + monto);
-        e.lineas.push({ tipo: "farmacia", fecha: v.fecha, cliente: v.cliente || "", servicio: nombre, cant, venta, costo: r2(costoU * cant), ganancia, comision: monto, costoManual: !(costoInv > 0) });
+        sumar(e, { tipo: "farmacia", fecha: v.fecha, cliente: v.cliente || "", servicio: nombre, cant, venta, costo: r2(costoU * cant), ganancia, comision: monto, costoManual: !(costoInv > 0) });
       }
     }
   }
@@ -15953,7 +15971,7 @@ function calcularQuincenaNomina({ base = 0, comisiones = 0, incentivos = 0, adel
 function reporteComisionesNomina(emp, lineas, mes) {
   const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
   const filas = (lineas || []).map((l, i) => ({ producto: l.tipo === "farmacia", fecha: l.fecha, cliente: String(l.cliente || "").replace(/\s+/g, " ").trim(),
-    servicio: String(l.servicio || "").replace(/\s+/g, " ").trim(), tarifa: l.tarifa || l.servicio || "", cant: Number(l.cant) || 1, comision: r2(l.comision), cubre: !!l.cubre, orden: i }))
+    servicio: String(l.servicio || "").replace(/\s+/g, " ").trim(), tarifa: l.tarifa || l.servicio || "", cant: Number(l.cant) || 1, comision: r2(l.comision), cubre: !!l.cubre, cobrada: l.cobrada || "", orden: i }))
     .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.orden - b.orden);
   const servicios = filas.filter((f) => !f.producto), productos = filas.filter((f) => f.producto);
   const suma = (xs) => r2(xs.reduce((s, f) => s + f.comision, 0)), cuantos = (xs) => xs.reduce((s, f) => s + f.cant, 0);
@@ -16024,7 +16042,7 @@ function pdfComisionesNomina(rep, logo) {
     }
     y += 14;
   };
-  const conCant = (f) => (f.cant > 1 ? f.cant + " x " : "") + f.servicio + (f.cubre ? " (cubrió el servicio)" : "");
+  const conCant = (f) => (f.cant > 1 ? f.cant + " x " : "") + f.servicio + (f.cubre ? " (cubrió el servicio)" : "") + (f.cobrada ? " (cobrado el " + fechaCorta(f.cobrada) + ")" : "");
   const detalle = (fs) => fs.map((f) => [fechaCorta(f.fecha), f.cliente || "Sin nombre", conCant(f), num(f.comision)]);
   const cols = (t) => [["Fecha", 66], ["Cliente", 168], [t, 206], ["Comisión (RD$)", 88, true]];
   if (rep.servicios.length) tabla("Servicios realizados", "", cols("Servicio"), detalle(rep.servicios), ["Total por servicios (" + rep.nServicios + ")", rep.totalServicios]);
@@ -16444,7 +16462,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
     const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
     const suma = (a) => r2(a.reduce((s, m) => s + Number(m.monto), 0));
     const pt = porTarifa.porEmpleado[emp.id];
-    const sinCosto = pt ? pt.sinCosto : [];
+    const sinCosto = pt ? pt.sinCosto : [], sinCobrar = pt ? pt.sinCobrar : [];
     // Sin tarifario propio: sistema anterior + lo que cubrio de otro colaborador.
     const vts = tieneTarifa(emp) ? (pt ? pt.lineas : [])
       : ventasComisionNomina(ventas, emp, desde, hasta).map((v) => ({ fecha: v.fecha, cliente: v.cliente, servicio: v.servicio || v.descripcion || "", cant: 1, comision: Number(v.comision) || 0 }))
@@ -16472,7 +16490,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
     const adeMes = suma(delMes.filter((m) => m.tipo === "adelanto")), incMes = suma(delMes.filter((m) => m.tipo === "incentivo")), regMes = suma(delMes.filter((m) => m.tipo === "regalia"));
     const totalMes = r2((Number(emp.sueldo_mensual) || 0) + com + incMes + regMes);
     const pagadoMes = r2((pagQ1 ? Number(pagQ1.monto) : 0) + (pagQ2 ? Number(pagQ2.monto) : 0) + suma(comSueltas) + regMes);
-    return { vts, com, comPagadas, comFalta, sinCosto, q1, q2, delMes, adeMes, incMes, regMes, totalMes, pagadoMes };
+    return { vts, com, comPagadas, comFalta, sinCosto, sinCobrar, q1, q2, delMes, adeMes, incMes, regMes, totalMes, pagadoMes };
   };
   const anotarGasto = (fecha, descripcion, monto, metodo, mesCor) => {
     const g = { id: Date.now() + Math.floor(Math.random() * 1000), fecha, proveedor: "N\xF3mina", descripcion, monto, categoria: "nomina", pagadoPor: "Petcolinas", metodo: metodo || "", ...(mesCor && mesCor !== String(fecha).slice(0, 7) ? { mesCorresponde: mesCor } : {}) };
@@ -16729,6 +16747,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
             fila("Servicios (" + sv.reduce((s, l) => s + l.cant, 0) + ")", dinero(sv.reduce((s, l) => s + l.comision, 0)), "#1a4fa0"),
             (fa.length > 0 || r.sinCosto.length > 0) && fila("5% farmacia (" + fa.reduce((s, l) => s + l.cant, 0) + " productos)", dinero(fa.reduce((s, l) => s + l.comision, 0)), "#1a4fa0"),
             fila("Total comisiones", dinero(r.com), "#1a4fa0", true),
+            r.sinCobrar.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", margin: "2px 0" } }, "\u23F3 Sin cobrar, no suma: " + dinero(r.sinCobrar.reduce((s, l) => s + l.comision, 0)) + " (" + [...new Set(r.sinCobrar.map((l) => (l.cliente || "Sin nombre") + " " + fechaCorta(l.fecha).slice(0, 5)))].join(", ") + ")"),
             r.sinCosto.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", margin: "2px 0" } }, "\u26A0 " + r.sinCosto.length + " producto(s) sin costo: \xE1brelos en Historial"),
             r.comFalta > 0 && E("div", { style: { display: "flex", alignItems: "center", gap: 8, background: "#fff7e6", border: "1px solid #f5d48a", borderRadius: 8, padding: "6px 10px", marginTop: 4, fontSize: 12.5, color: "#8a5a00" } },
               E("span", { style: { flex: 1 } }, "Comisiones sin pagar: " + dinero(r.comFalta) + " (la 2da quincena se pag\xF3 sin ellas)"),
@@ -16758,6 +16777,7 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
                 : E(React.Fragment, null,
                   E("div", { style: { fontSize: 13, margin: "4px 0 2px" } }, rep.nServicios + " servicio" + (rep.nServicios === 1 ? "" : "s") + (rep.nProductos ? " y " + rep.nProductos + " producto" + (rep.nProductos === 1 ? "" : "s") : "") + " \xB7 total ", E("b", { style: { color: "#1a4fa0" } }, dinero(rep.total))),
                   E("div", { style: { fontSize: 12, color: C.suave } }, "Sale con fecha, cliente, servicio y comisión. No lleva precios ni sueldo."),
+                  r.sinCobrar.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "No lleva " + r.sinCobrar.length + (r.sinCobrar.length === 1 ? " renglón" : " renglones") + " de ventas sin cobrar, " + dinero(r.sinCobrar.reduce((s, l) => s + l.comision, 0)) + ". Entran cuando se cobren."),
                   mes >= fechaLocal().slice(0, 7) && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "El mes no ha terminado: el reporte lleva lo anotado hasta hoy."),
                   r.sinCosto.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "Fuera del total por no tener costo: " + r.sinCosto.map((l) => l.servicio).join(", ") + ". Escribe el costo en Historial si llevan comisión."),
                   E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 } },

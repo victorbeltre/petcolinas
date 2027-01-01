@@ -735,6 +735,12 @@ aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".
   NUNCA lleva precio, venta, costo, ganancia ni sueldo (render-check falla si sale). Las lineas son las
   mismas de `resumen(emp).vts`, asi que el total es el de Nomina. El PDF se arma en el equipo y se comparte
   como archivo: no se sube a ningun sitio ni se guarda. Solo LEE; no registra pagos.
+- SOLO LO COBRADO PAGA COMISION (1 ene 2027, Victor: "es un dinero que no ha ingresado, por ende no se debe
+  pagar"). `fechaComisionNomina`: una venta con `esPagoPendiente` no suma en Nomina ni en el reporte y sale en
+  `sinCobrar` (aviso en el cuadro). Con pago parcial no suma nada hasta saldarse. Va venta por venta, no por
+  factura. Las ventas desde `NOMINA_COBRO_DESDE` (1 dic 2026) suman en el MES EN QUE ENTRO EL ULTIMO PAGO (fecha
+  del abono); las de antes, en su mes, para no volver a pagar lo ya pagado. Sin fecha de cobro (marcada a mano)
+  cuenta en el mes de la venta, y si ese mes ya se pago sale en "Comisiones sin pagar".
 - ALEXANDER COBRA SOLO SERVICIOS (1 ene 2027, Victor): `NOMINA_SOLO_SERVICIOS`. Los productos a su nombre no
   los vendio todos el, asi que su 5% no suma en Nomina ni en su reporte, en ningun mes, y queda para
   PetColinas. En Ventas y en Inicio una venta de producto suya se ve sin comision (`comisionDeVenta`), aunque
