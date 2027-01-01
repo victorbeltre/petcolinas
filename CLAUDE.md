@@ -737,7 +737,8 @@ aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".
   como archivo: no se sube a ningun sitio ni se guarda. Solo LEE; no registra pagos.
 - ALEXANDER COBRA SOLO SERVICIOS (1 ene 2027, Victor): `NOMINA_SOLO_SERVICIOS`. Los productos a su nombre no
   los vendio todos el, asi que su 5% no suma en Nomina ni en su reporte, en ningun mes, y queda para
-  PetColinas. Las ventas no se tocaron; quien vendio cada producto se arregla mas adelante. Naylan sigue
+  PetColinas. En Ventas y en Inicio una venta de producto suya se ve sin comision (`comisionDeVenta`), aunque
+  lo guardado en `pc_ventas.comision` sigue igual. Las ventas no se tocaron; quien vendio cada producto se arregla mas adelante. Naylan sigue
   cobrando su 5%. Los pagos ya registrados no cambian.
 - TARIFA QUE SE NOMBRA PRIMERO (1 ene 2027): "Refuerzo anual ( consulta + muestra + vacunas: quintuple,
   bordetella y rabia)" se pagaba como "Vacuna quintuple" (las dos tarifas tienen dos palabras y ganaba la

@@ -2576,6 +2576,14 @@ function parteDeVendedor(v, nombre) {
   return { ...v, items: suyos, servicio: texto, descripcion: texto,
     total: Math.round((Number(v.total) || 0) * parte * 100) / 100, comision: Math.round((Number(v.comision) || 0) * parte) };
 }
+// La comision que se muestra de una venta. Un producto a nombre de Alexander no le da
+// comision (Victor, 1 ene 2027): se ve 0, y lo guardado en la venta no se toca.
+function soloProductosDeAlexander(v) {
+  return !!v && v.area === "farmacia" && /^alexander\b[^+]*$/i.test(String(v.recibidopor || v.recibidoPor || "").trim());
+}
+function comisionDeVenta(v) {
+  return soloProductosDeAlexander(v) ? 0 : Number(v && v.comision) || 0;
+}
 // Lo que se ve en el renglon: el nombre si sale solo, o la lista para escogerlo.
 function VendedorRenglon({ linea, opts, onCambiar, bloque }) {
   const E = React.createElement;
@@ -12592,7 +12600,7 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
       )),
       semanaModal.tipo === "venta" ? (
         // Detalle de venta individual
-        /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement(Badge, { color: semanaModal.venta.area === "grooming" ? C.verde : semanaModal.venta.area === "veterinaria" ? C.azul : C.gold }, semanaModal.venta.area)), /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 10, padding: "14px 16px", marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 4 } }, "Servicio / Producto"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14 } }, semanaModal.venta.servicio || semanaModal.venta.descripcion || "\u2014")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, semanaModal.venta.comision > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.azul } }, /* @__PURE__ */ React.createElement("span", null, "Comisi\xF3n empleado"), /* @__PURE__ */ React.createElement("strong", null, RD(semanaModal.venta.comision))), semanaModal.venta.formapago && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "Forma de pago"), /* @__PURE__ */ React.createElement("strong", null, semanaModal.venta.formapago)), /* @__PURE__ */ React.createElement("div", { style: {
+        /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement(Badge, { color: semanaModal.venta.area === "grooming" ? C.verde : semanaModal.venta.area === "veterinaria" ? C.azul : C.gold }, semanaModal.venta.area)), /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 10, padding: "14px 16px", marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 4 } }, "Servicio / Producto"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14 } }, semanaModal.venta.servicio || semanaModal.venta.descripcion || "\u2014")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, comisionDeVenta(semanaModal.venta) > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.azul } }, /* @__PURE__ */ React.createElement("span", null, "Comisi\xF3n empleado"), /* @__PURE__ */ React.createElement("strong", null, RD(comisionDeVenta(semanaModal.venta)))), semanaModal.venta.formapago && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "Forma de pago"), /* @__PURE__ */ React.createElement("strong", null, semanaModal.venta.formapago)), /* @__PURE__ */ React.createElement("div", { style: {
           display: "flex",
           justifyContent: "space-between",
           fontWeight: 800,
@@ -14620,10 +14628,10 @@ items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAd
     ) : "\u2014"),
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", maxWidth: 280, color: C.grisd, fontSize: 12 } }, v.servicio || v.descripcion || (v.items && v.items.length > 0 ? v.items.map(i => i.nombre || "").join(" + ") : null) || v.area || "\u2014"),
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px" } }, /* @__PURE__ */ React.createElement(Badge, { color: colorArea(v.area) }, v.area)),
-    /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", color: C.azul, fontWeight: 600, cursor: v.comision > 0 ? "pointer" : "default" },
-      onClick: v.comision > 0 ? (e) => { e.stopPropagation(); setVentaDetalle(v); } : undefined,
-      title: v.comision > 0 ? "Ver desglose de comisión" : ""
-    }, v.comision > 0 ? /* @__PURE__ */ React.createElement("span", { style:{ textDecoration:"underline dotted" }}, RD(v.comision)) : "\u2014"),
+    /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", color: C.azul, fontWeight: 600, cursor: comisionDeVenta(v) > 0 ? "pointer" : "default" },
+      onClick: comisionDeVenta(v) > 0 ? (e) => { e.stopPropagation(); setVentaDetalle(v); } : undefined,
+      title: comisionDeVenta(v) > 0 ? "Ver desglose de comisión" : ""
+    }, comisionDeVenta(v) > 0 ? /* @__PURE__ */ React.createElement("span", { style:{ textDecoration:"underline dotted" }}, RD(v.comision)) : "\u2014"),
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", fontWeight: 700, color: C.verde } },
       esPagoPendiente(v) && /* @__PURE__ */ React.createElement("span", { style: { fontSize:10, fontWeight:800, background:"#fee2e2", color:"#c0392b", borderRadius:4, padding:"2px 6px", marginRight:6, verticalAlign:"middle" } }, "\u23F3 PEND."),
       RD(v.total)),
@@ -14681,11 +14689,11 @@ items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAd
           /* @__PURE__ */ React.createElement("strong", { style:{ color: C.azul }}, RD(ventaDetalle.comision))
         ),
         /* Farmacia — por items si hay */
-        ventaDetalle.area === "farmacia" && ventaDetalle.comision > 0 && /* @__PURE__ */ React.createElement("div", { style: { display:"flex", justifyContent:"space-between", fontSize:13, padding:"5px 0", borderBottom:"1px solid #f0f2f0" }},
+        soloProductosDeAlexander(ventaDetalle) && React.createElement("div", { style: { fontSize: 13, color: C.grisd, padding: "5px 0" } }, "Producto a nombre de Alexander: no suma comisi\xF3n."),
+        ventaDetalle.area === "farmacia" && comisionDeVenta(ventaDetalle) > 0 && /* @__PURE__ */ React.createElement("div", { style: { display:"flex", justifyContent:"space-between", fontSize:13, padding:"5px 0", borderBottom:"1px solid #f0f2f0" }},
           /* @__PURE__ */ React.createElement("span", null, "\uD83D\uDC64 ", (() => {
             const r = (ventaDetalle.recibidopor||"").toLowerCase();
             if (r.includes(" + ")) return ventaDetalle.recibidopor + " (5% gan. neta)";
-            if (r.includes("alexander")) return "Alexander (5% gan. neta)";
             if (r.includes("aylein")) return "Dra. Aylein (5% gan. neta)";
             if (r.includes("naylan")) return "Dra. Naylan (5% gan. neta)";
             if (r.includes("valentina")) return "Dra. Valentina (5% gan. neta)";
@@ -14696,7 +14704,7 @@ items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAd
           /* @__PURE__ */ React.createElement("strong", { style:{ color: C.azul }}, RD(ventaDetalle.comision))
         ),
         /* Items con comisión detallada */
-        ventaDetalle.items && ventaDetalle.items.length > 1 && ventaDetalle.items.some(it => it.comision > 0) && /* @__PURE__ */ React.createElement("div", { style:{ marginTop: 4 }},
+        !soloProductosDeAlexander(ventaDetalle) && ventaDetalle.items && ventaDetalle.items.length > 1 && ventaDetalle.items.some(it => it.comision > 0) && /* @__PURE__ */ React.createElement("div", { style:{ marginTop: 4 }},
           ventaDetalle.items.filter(it => it.comision > 0).map((it, i) =>
             /* @__PURE__ */ React.createElement("div", { key: i, style: { display:"flex", justifyContent:"space-between", fontSize:12, padding:"4px 0", color: C.grisd }},
               /* @__PURE__ */ React.createElement("span", null, it.nombre),

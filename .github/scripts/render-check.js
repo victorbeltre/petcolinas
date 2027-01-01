@@ -844,6 +844,10 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
     { inventario: [], costosManual: { collar: 100 }, vendedores: [{ id: 1, clave: "ana", soloServicios: solo }, { id: 2, clave: "eva" }] }).porEmpleado;
   const conP = motor(false), sinP = motor(true);
   if (conP[1].total !== 20 || conP[1].sinCosto.length !== 1 || sinP[1].total !== 10 || sinP[1].sinCosto.length || sinP[1].lineas.some((l) => l.tipo === "farmacia") || sinP[2].total !== 10 || conP[2].total !== 10) fallo("solo servicios: los productos no suman " + JSON.stringify([conP, sinP]));
+  // En Ventas, un producto a nombre de Alexander no muestra comision; lo demas se ve como esta guardado.
+  const cv = enVM("comisionDeVenta");
+  if (cv({ area: "farmacia", recibidopor: "Alexander Ram\u00EDrez", comision: 50 }) !== 0 || cv({ area: "farmacia", recibidopor: "Alexander + Naylan", comision: 50 }) !== 50 || cv({ area: "farmacia", recibidopor: "Naylan", comision: 50 }) !== 50
+    || cv({ area: "grooming", recibidopor: "Alexander", comision: 50 }) !== 50 || cv(null) !== 0) fallo("comision que se muestra de una venta");
   const rs = enVM("reporteComisionesNomina")({ nombre: "Ana P\u00E9rez" }, sinP[1].lineas, "2026-12");
   if (enVM("nombreArchivoComisiones")(rp) !== "Comisiones Ana Perez diciembre 2026.pdf") fallo("nombre del PDF de comisiones: " + enVM("nombreArchivoComisiones")(rp));
   const textos = [];
