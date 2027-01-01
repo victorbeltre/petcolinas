@@ -837,10 +837,16 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
   if (rp.total !== 85.5 || rp.totalServicios !== 30 || rp.totalProductos !== 55.5 || rp.nServicios !== 3 || rp.hasta !== "2026-12-31") fallo("reporte de comisiones: totales " + JSON.stringify(rp));
   if (rp.servicios[0].cliente !== "Coco Ruiz" || rp.resumen.length !== 1 || rp.resumen[0].cant !== 3 || rp.resumen[0].cada !== 10) fallo("reporte de comisiones: orden por fecha y resumen por servicio");
   if (/7771|6661|1110|99123/.test(JSON.stringify(rp))) fallo("el reporte de comisiones NO lleva precio, costo, ganancia ni sueldo");
+  // El de Alexander (e1) va solo con sus servicios; el de los demas conserva los productos.
+  const rs = enVM("reporteComisionesNomina")({ nombre: "Ana P\u00E9rez", empleado_ref: "e1" }, lin, "2026-12");
+  if (rs.total !== 30 || rs.productos.length || rs.totalProductos !== 0 || rs.nServicios !== 3 || rs.fuera !== 55.5 || rp.fuera !== 0) fallo("reporte de e1: solo servicios " + JSON.stringify(rs));
   if (enVM("nombreArchivoComisiones")(rp) !== "Comisiones Ana Perez diciembre 2026.pdf") fallo("nombre del PDF de comisiones: " + enVM("nombreArchivoComisiones")(rp));
   const textos = [];
   sandbox.jspdf = { jsPDF: function () { return new Proxy({}, { get: (_, k) => k === "text" ? (t) => textos.push([].concat(t).join(" ")) : k === "splitTextToSize" ? (t) => [String(t)]
     : k === "getTextWidth" ? () => 10 : k === "getNumberOfPages" ? () => 1 : () => {} }); } };
+  enVM("pdfComisionesNomina")(rs, null);
+  if (/NexGard|Productos|55\.50|85\.50/.test(textos.join("\n")) || !textos.includes("RD$ 30.00")) fallo("el PDF de e1 no lleva productos ni su monto");
+  textos.length = 0;
   enVM("pdfComisionesNomina")(rp, null);
   delete sandbox.jspdf;
   const hoja = textos.join("\n");

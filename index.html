@@ -15939,9 +15939,14 @@ function calcularQuincenaNomina({ base = 0, comisiones = 0, incentivos = 0, adel
 // comision, con el total al final. NUNCA lleva el precio del servicio, ni la venta, el
 // costo o la ganancia de un producto, ni el sueldo. Las lineas son las mismas que suma
 // Nomina (`resumen(emp).vts`): el total no se calcula por otro lado. Solo LEE.
+// El de Alexander (e1) sale SOLO con sus servicios (Victor, 1 ene 2027): los productos a su
+// nombre no los vendio todos el y quedan para PetColinas. Nomina los sigue sumando en su
+// cuadro; `fuera` es ese monto, para avisarlo en pantalla (nunca en el PDF).
+const NOMINA_REPORTE_SOLO_SERVICIOS = ["e1"];
 function reporteComisionesNomina(emp, lineas, mes) {
   const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
-  const filas = (lineas || []).map((l, i) => ({ producto: l.tipo === "farmacia", fecha: l.fecha, cliente: String(l.cliente || "").replace(/\s+/g, " ").trim(),
+  const soloServicios = NOMINA_REPORTE_SOLO_SERVICIOS.includes(emp.empleado_ref), quitadas = soloServicios ? (lineas || []).filter((l) => l.tipo === "farmacia") : [];
+  const filas = (lineas || []).filter((l) => !quitadas.includes(l)).map((l, i) => ({ producto: l.tipo === "farmacia", fecha: l.fecha, cliente: String(l.cliente || "").replace(/\s+/g, " ").trim(),
     servicio: String(l.servicio || "").replace(/\s+/g, " ").trim(), tarifa: l.tarifa || l.servicio || "", cant: Number(l.cant) || 1, comision: r2(l.comision), cubre: !!l.cubre, orden: i }))
     .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.orden - b.orden);
   const servicios = filas.filter((f) => !f.producto), productos = filas.filter((f) => f.producto);
@@ -15954,7 +15959,7 @@ function reporteComisionesNomina(emp, lineas, mes) {
   return { nombre: emp.nombre || "", cargo: emp.cargo || "", mes, desde: mes + "-01", hasta: rangoPeriodoNomina(mes + "-Q2").hasta,
     nombreMes: new Date(mes + "-15T12:00:00").toLocaleDateString("es-DO", { month: "long", year: "numeric" }),
     servicios, productos, resumen: [...grupos.values()].sort((a, b) => b.total - a.total),
-    nServicios: cuantos(servicios), nProductos: cuantos(productos), totalServicios: suma(servicios), totalProductos: suma(productos), total: suma(filas) };
+    nServicios: cuantos(servicios), nProductos: cuantos(productos), totalServicios: suma(servicios), totalProductos: suma(productos), total: suma(filas), soloServicios, fuera: suma(quitadas) };
 }
 function nombreArchivoComisiones(rep) {
   return ("Comisiones " + rep.nombre + " " + rep.nombreMes.replace(" de ", " ")).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, " ").trim() + ".pdf";
@@ -16748,7 +16753,8 @@ function NominaSegura({ ventas = [], gastos = [], setGastos, pagosNom = [], vent
                   E("div", { style: { fontSize: 13, margin: "4px 0 2px" } }, rep.nServicios + " servicio" + (rep.nServicios === 1 ? "" : "s") + (rep.nProductos ? " y " + rep.nProductos + " producto" + (rep.nProductos === 1 ? "" : "s") : "") + " \xB7 total ", E("b", { style: { color: "#1a4fa0" } }, dinero(rep.total))),
                   E("div", { style: { fontSize: 12, color: C.suave } }, "Sale con fecha, cliente, servicio y comisión. No lleva precios ni sueldo."),
                   mes >= fechaLocal().slice(0, 7) && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "El mes no ha terminado: el reporte lleva lo anotado hasta hoy."),
-                  r.sinCosto.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "Fuera del total por no tener costo: " + r.sinCosto.map((l) => l.servicio).join(", ") + ". Escribe el costo en Historial si llevan comisión."),
+                  rep.fuera > 0 && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "Solo sus servicios: los productos vendidos (" + dinero(rep.fuera) + ") no van en este reporte, aunque N\xF3mina todav\xEDa los suma arriba."),
+                  !rep.soloServicios && r.sinCosto.length > 0 && E("div", { style: { fontSize: 12, color: "#b45309", marginTop: 6 } }, "Fuera del total por no tener costo: " + r.sinCosto.map((l) => l.servicio).join(", ") + ". Escribe el costo en Historial si llevan comisión."),
                   E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 } },
                     E("button", { onClick: () => sacarReporte(rep, "enviar"), style: corto }, "Enviar PDF"),
                     E("button", { className: "pc-btn-suave", onClick: () => sacarReporte(rep, "ver") }, "Ver o imprimir"),
