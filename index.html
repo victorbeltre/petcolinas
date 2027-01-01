@@ -2466,7 +2466,132 @@ function opcionesMetodoPago(efectivo, actual) {
 }
 function nombreForma(a) {
   const base = FORMA_LARGA[String((a && a.forma) || "").toLowerCase()] || (a && a.forma) || "Pago";
-  return a && a.banco ? base + " " + a.banco : base;
+  // La cuenta se agrega solo si la forma no la dice ya: "Transferencia" + "Popular". Una venta
+  // vieja pasada a efectivo puede traer todavia el banco de antes.
+  return a && a.banco && base === "Transferencia" && a.banco !== "Otro" ? base + " " + a.banco : base;
+}
+// ─── LA MISMA FORMA DE PAGO EN TODAS LAS PANTALLAS (Victor, 1 ene 2027) ──────
+// Una venta guarda su forma de pago en DOS sitios: `formapago` y cada abono (lo que cuenta
+// Caja). Al editar la factura se cambiaba solo el primero, y la lista decia efectivo mientras
+// la factura por dentro decia tarjeta (30 y 31 dic). Regla:
+// si hay abonos MANDAN los abonos, se lee siempre con estas funciones y, al cambiar la forma
+// en cualquier pantalla, cambia tambien la del abono (nunca su fecha ni su monto).
+const pagosConMonto = (v) => abonosDe(v).filter((a) => (Number(a && a.monto) || 0) > 0);
+const nombrePago = (p) => String((p && p.forma) || "").trim() ? nombreForma(p) : "No anotada";
+const mismaForma = (a, b) => normalizarTextoInv(a) === normalizarTextoInv(b);
+// Un pago se reconoce por su dia y su forma: un cobro de 2,240 repartido en tres servicios es UN pago.
+const claveDePago = (p) => String((p && p.fecha) || "").slice(0, 10) + "|" + normalizarTextoInv(nombrePago(p));
+// El valor que entiende la lista desplegable ("efectivo", "Tarjeta de débito"...); "" = no se anoto.
+function valorForma(p) {
+  if (!String((p && p.forma) || "").trim()) return "";
+  const n = nombreForma(p), m = METODOS_PAGO_FACTURA.find(([v]) => v.toLowerCase() === n.toLowerCase());
+  return m ? m[0] : n;
+}
+const textoFormas = (pagos) => [...new Map((pagos || []).map((p) => [normalizarTextoInv(nombrePago(p)), nombrePago(p)])).values()].join(" + ");
+// Lo que ya se pago de un grupo de ventas (una factura), pago por pago, como lo cuenta Caja:
+// una venta con abonos, por sus abonos; una pagada sin abonos, entera con su forma y su fecha.
+function pagosDeVentas(vs) {
+  const m = new Map();
+  const sumar = (p) => {
+    const clave = claveDePago(p), x = m.get(clave);
+    if (x) x.monto = redondeo2(x.monto + (Number(p.monto) || 0));
+    else m.set(clave, { clave, fecha: String(p.fecha || "").slice(0, 10), monto: redondeo2(p.monto), forma: p.forma || "", banco: p.banco || "" });
+  };
+  (vs || []).forEach((v) => {
+    const ab = pagosConMonto(v);
+    if (ab.length) ab.forEach(sumar);
+    else if (!esPagoPendiente(v) && (Number(v && v.total) || 0) > 0) sumar({ fecha: v.fecha, monto: v.total, forma: v.formaPago || v.formapago, banco: v.banco });
+  });
+  return [...m.values()].sort((a, b) => a.fecha.localeCompare(b.fecha));
+}
+// Lo que dicen la lista, la factura por dentro, el recibo impreso y el PDF.
+function formaPagoDeFactura(f) {
+  if (!f) return "—";
+  const abonos = pagosConMonto(f);
+  if (f.estado === "pendiente" && !abonos.length) return "Pendiente";
+  return f.formasPago || (abonos.length ? textoFormas(abonos) : f.metodoPago ? nombreForma({ forma: f.metodoPago }) : "—");
+}
+// Lo que dicen Ventas, Reportes y Excel de una venta.
+function formaPagoDeVenta(v) {
+  const ab = pagosConMonto(v);
+  if (!ab.length) return (v && (v.formapago || v.formaPago)) || "";
+  return saldoDe(v) > 0.5 ? "Pago pendiente" : textoFormas(ab);
+}
+// `cambios` = { clave del pago: forma nueva }. Solo los que de verdad cambian.
+function cambiosReales(pagos, cambios) {
+  const out = {};
+  (pagos || []).forEach((p) => { const n = (cambios || {})[p.clave]; if (n && !mismaForma(nombreForma({ forma: n }), nombrePago(p))) out[p.clave] = n; });
+  return out;
+}
+const conFormaNueva = (abonos, cambios) => (abonos || []).map((a) => cambios[claveDePago(a)] ? { ...a, forma: cambios[claveDePago(a)], banco: "" } : a);
+// El `formapago` que le toca a una venta con abonos: pendiente si falta dinero; si no, el ultimo pago.
+function formaSegunAbonos(v) {
+  if (saldoDe(v) > 0.5) return "Pago pendiente";
+  const ab = pagosConMonto(v);
+  return valorForma(ab.reduce((m, a) => String(a.fecha || "") >= String(m.fecha || "") ? a : m, ab[0])) || v.formapago || v.formaPago || "";
+}
+// Una venta corregida desde Ventas o desde el portal. `v` trae ya el total nuevo.
+function ventaConPago(v, forma, cambios) {
+  if (!pagosConMonto(v).length) {
+    return { ...v, formaPago: forma, formapago: forma, ...(mismaForma(forma, v.formaPago || v.formapago) ? {} : { banco: "" }) };
+  }
+  const abonos = conFormaNueva(abonosDe(v), cambiosReales(pagosDeVentas([v]), cambios));
+  const fp = formaSegunAbonos({ ...v, abonos });
+  return { ...v, abonos, abonado: abonadoDe({ abonos }), formaPago: fp, formapago: fp };
+}
+// Como queda el pago de cada renglon al guardar una factura (una venta por renglon).
+//  - el renglon de una venta pagada sin abonos conserva la forma de SU venta: antes todas
+//    tomaban la de la primera y un pago con tarjeta podia volverse efectivo;
+//  - los abonos se reparten entre los renglones de sus ventas (repartirAbonosEnVentas);
+//  - lo agregado, y lo pendiente que se marca PAGADA, toma `formaNueva`.
+function pagosAlGuardarFactura({ grupo, lineas, cambios, formaNueva, estado }) {
+  const ventas = grupo || [], camb = cambiosReales(pagosDeVentas(ventas), cambios);
+  const porId = new Map(ventas.map((v) => [String(v.id), v]));
+  const conRastro = lineas.some((l) => l.ventaId != null && porId.has(String(l.ventaId)));
+  const origen = lineas.map((l, i) => conRastro ? porId.get(String(l.ventaId)) : ventas[i]);
+  const pasaAPendiente = estado === "pendiente" && !ventas.some((v) => esPagoPendiente(v));
+  const nueva = estado === "pendiente" ? "Pago pendiente" : (formaNueva || "Efectivo");
+  const suPago = (o, l) => ({ fecha: o.fecha, monto: l.total, forma: o.formaPago || o.formapago || "", banco: o.banco || "", por: o.cobradopor || o.recibidopor || "" });
+  const res = lineas.map((l, i) => {
+    const o = origen[i], base = { formaPago: nueva, banco: "", abonos: [], abonado: 0 };
+    if (!o) return { ...base, orden: 2 };
+    if (pagosConMonto(o).length) return { ...base, orden: 1 };
+    if (esPagoPendiente(o) || pasaAPendiente) return { ...base, orden: 2 };
+    const p = suPago(o, l), n = camb[claveDePago(p)];
+    return { ...base, formaPago: n || p.forma, banco: n ? "" : p.banco, orden: 0 };
+  });
+  let bolsa = conFormaNueva(ventas.reduce((arr, v) => arr.concat(pagosConMonto(v)), []), camb);
+  let van = [1, 2].flatMap((n) => res.map((x, i) => i).filter((i) => res[i].orden === n));
+  // Se quitaron los renglones que tenian los abonos: el dinero no se pierde, queda con los demas.
+  if (bolsa.length && !van.length) {
+    bolsa = bolsa.concat(res.map((x, i) => ({ ...suPago(origen[i], lineas[i]), forma: x.formaPago, banco: x.banco })).filter((a) => a.monto > 0));
+    van = res.map((x, i) => i);
+  }
+  if (bolsa.length) {
+    bolsa.sort((a, b) => String(a.fecha || "").localeCompare(String(b.fecha || "")));
+    repartirAbonosEnVentas(bolsa, van.map((i) => lineas[i].total)).forEach((abonos, k) => {
+      if (!abonos.length) return;
+      const i = van[k];
+      res[i] = { ...res[i], abonos, abonado: abonadoDe({ abonos }), formaPago: formaSegunAbonos({ total: lineas[i].total, abonos }), banco: "" };
+    });
+  }
+  return res.map(({ orden, ...x }) => x);
+}
+// Un selector por cada pago ya hecho. Con un solo pago es la lista de siempre.
+function FormasDePago({ pagos, cambios, onCambiar, estilo }) {
+  const E = React.createElement;
+  return E("div", { className: "pc-formas-pago" },
+    pagos.map((p, i) => {
+      const actual = valorForma(p), rotulo = p.fecha.split("-").reverse().join("/") + " \xB7 " + RD(p.monto);
+      return E("div", { key: p.clave, style: { marginTop: i ? 8 : 0 } },
+        pagos.length > 1 ? E("div", { style: { fontSize: 12.5, fontWeight: 700, color: C.negro, marginBottom: 3 } }, rotulo) : null,
+        E("select", { value: (cambios || {})[p.clave] ?? actual, "aria-label": "Forma de pago" + (pagos.length > 1 ? " del pago " + rotulo : ""),
+          onChange: (e) => onCambiar(p.clave, e.target.value), style: estilo },
+          actual ? null : E("option", { value: "" }, "No se anot\xF3: escoge c\xF3mo pag\xF3"),
+          ...opcionesMetodoPago("efectivo", actual)));
+    }),
+    pagos.length > 1 ? E("div", { style: { fontSize: 12, color: C.grisd, marginTop: 6 } },
+      "Se pag\xF3 en " + pagos.length + " partes. Cambia solo la que est\xE9 mal.") : null);
 }
 // ─── QUIEN VENDIO CADA RENGLON (Victor, 30 dic 2026) ─────────────────────────
 // En una factura mixta cada renglon lleva su vendedor (`items[i].vendidoPor`): el
@@ -5779,10 +5904,15 @@ function cobroFacturaEditada({ totalGuardado, saldoGuardado, lineasAntes, lineas
 // que falta, y permite registrar el pago completo o un abono, con la devuelta
 // en efectivo y la fecha para recordarle. `lineasForm` son las lineas que hay
 // AHORA en el formulario: si cambiaron, el cobro se calcula con ellas.
-function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
+// `formaLigada`/`onForma`: la forma escogida arriba, en "Metodo de pago". Antes este panel tenia
+// la suya, siempre en efectivo: se escogia tarjeta arriba, se registraba el pago aqui y el
+// dinero quedaba en efectivo (1 ene 2027).
+function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null, formaLigada = null, onForma, onRegistrado }) {
   const E = React.createElement;
   const [modo, setModo] = React.useState("total");      // "total" o "abono"
-  const [forma, setForma] = React.useState("efectivo");
+  const [formaPropia, setFormaPropia] = React.useState("efectivo");
+  const forma = formaLigada || formaPropia;
+  const setForma = (x) => { setFormaPropia(x); if (onForma) onForma(x); };
   const [recibido, setRecibido] = React.useState("");
   const [montoAbono, setMontoAbono] = React.useState("");
   const [fechaRec, setFechaRec] = React.useState("");
@@ -5837,6 +5967,7 @@ function PagoDeFactura({ factura, ventas, setVentas, lineasForm = null }) {
     actualizadas.forEach((v) => { upsertOne("pc_ventas", v).catch((e) => console.error("[PagoDeFactura]", e)); });
     setGuardado({ monto, queda: redondeo2(saldo - monto), fecha: fechaPago });
     setMontoAbono(""); setRecibido(""); setCuando(""); setFechaOtra("");
+    if (onRegistrado) onRegistrado(redondeo2(saldo - monto) <= 0.5);
   }
 
   if (saldo <= 0 && !ed.editada) {
@@ -5982,7 +6113,8 @@ function generarFacturaPDFDoc(f) {
   doc.setTextColor(...gr); doc.setFontSize(8);
   doc.text("Plaza Las Colinas, SDO", W/2+5, y+15);
   doc.text("Tel: 809-752-6806", W/2+5, y+21);
-  if(f.metodoPago) doc.text("Pago: " + f.metodoPago, W/2+5, y+27);
+  const pagoPDF = formaPagoDeFactura(f);
+  if (pagoPDF && pagoPDF !== "—") doc.text(doc.splitTextToSize("Pago: " + pagoPDF, 79).slice(0, 2), W/2+5, y+27);
   // Tabla items
   y += 40;
   doc.setFillColor(...verde); doc.rect(M, y-4, W-2*M, 8, "F");
@@ -6617,10 +6749,11 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       telefono:    factura.telefono    || "",
       fecha:       factura.fecha       || hoy(),
       items:       factura.items && factura.items.length > 0
-                     ? factura.items.map(i => ({ descripcion: i.descripcion || "", cantidad: i.cantidad || 1, precio: i.precio || 0, descuento: i.descuento || 0, ...(i.prodId != null ? { prodId: i.prodId } : {}), ...rastroDeRenglon(i) }))
+                     ? factura.items.map(i => ({ descripcion: i.descripcion || "", cantidad: i.cantidad || 1, precio: i.precio || 0, descuento: i.descuento || 0, ...(i.prodId != null ? { prodId: i.prodId } : {}), ...(i.ventaId != null ? { ventaId: i.ventaId } : {}), ...rastroDeRenglon(i) }))
                      : [{ descripcion: "", cantidad: 1, precio: 0, descuento: 0 }],
       itbis:  factura.itbis !== undefined ? factura.itbis : true,
-      metodoPago: factura.metodoPago || "Efectivo",
+      metodoPago: /pendiente|no anotada| \+ /i.test(factura.metodoPago || "") ? "Efectivo" : factura.metodoPago || "Efectivo",
+      cambiosPago: {},   // { pago ya hecho: forma nueva }; ver pagosDeVentas
       estado: factura.estado || "pagada",
       notas:  factura.notas || ""
     });
@@ -6662,17 +6795,14 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     const itbisAmt = itbis ? Math.round(subtotal * 0.18) : 0;
     return { subtotal, itbisAmt, total: subtotal + itbisAmt };
   }
-  // Cómo quedó registrado el cobro de esa factura: si tiene abonos parciales
-  // muestra la(s) forma(s) usada(s) en esos pagos; si no, el método general
-  // de la factura (Efectivo/Tarjeta/Transferencia).
-  function formaPagoDeFactura(f) {
-    if (f.estado === "pendiente" && !(f.abonos && f.abonos.length)) return "Pendiente";
-    const pg = pagosFactura(f, f.total);
-    if (pg.abonos.length) {
-      const formas = [...new Set(pg.abonos.map((a) => nombreForma(a)))];
-      return formas.join(" + ");
-    }
-    return f.metodoPago || "—";
+  // Lo que ya se pago de la factura que se esta editando, leido de sus ventas de AHORA (si se
+  // registra un pago en el panel, aparece aqui), y si le queda algo sin pagar.
+  function pagosEnEdicion() {
+    const grupo = editandoId ? ventasDeFactura(editandoOrig || { id: editandoId, fecha: form.fecha, mascota: form.mascota }) : [];
+    const pagos = pagosDeVentas(grupo);
+    const nuevas = form.items.some((it) => String(it.descripcion || "").trim() && it.ventaId == null);
+    return { grupo, pagos, preguntar: pagos.length > 0 && form.estado !== "pendiente" &&
+      (grupo.some((v) => esPagoPendiente(v) && !pagosConMonto(v).length) || (pagos.length > 1 && nuevas)) };
   }
   function handleClienteChange(id) {
     const c = clientes.find((cl) => cl.id === id || String(cl.id) === id);
@@ -6745,11 +6875,15 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
                  qty: cant, descPct: desc, bruto, prodId: it.prodId, area: it.area, vendedor: vendedorPuesto(it, optsVendedor),
                  // Se anota en el renglon lo escogido aqui; lo viejo sin anotar sigue sin anotar.
                  ...(it.vendidoPor || it.vendidoAntes === undefined ? { vendidoPor: vendedorPuesto(it, optsVendedor) } : {}),
-                 realizadoPor: it.realizadoPor };
+                 realizadoPor: it.realizadoPor, ventaId: it.ventaId };
       });
     if (lineas.length === 0) return false;
 
-    const formaPago = datos.estado === "pendiente" ? "Pago pendiente" : (datos.metodoPago || "Efectivo");
+    // La forma de pago de cada renglon: la suya, la del abono que le toca o la que se escogio
+    // para lo nuevo (1 ene 2027). Antes todos tomaban la del formulario y los abonos no cambiaban.
+    const pagos = pagosAlGuardarFactura({ grupo: grupoOriginal, lineas, cambios: datos.cambiosPago,
+      formaNueva: datos.metodoPago, estado: datos.estado });
+    const conPago = (i) => ({ formaPago: pagos[i].formaPago, formapago: pagos[i].formaPago, banco: pagos[i].banco, abonos: pagos[i].abonos, abonado: pagos[i].abonado });
     const base = grupoOriginal[0];
     const actualizadas = [];
     const aBorrar = [];
@@ -6774,32 +6908,19 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         // con "mixta" pegado en cada linea nueva aunque ya no aplicara: la
         // vacuna desaparecia de los reportes de veterinaria.
         const areaV = areaDeServicio(l.servicio, l.area || v.area || base.area);
-        actualizadas.push({ ...v, recibidoPor: l.vendedor, recibidopor: l.vendedor, fecha: datos.fecha, cliente: datos.mascota, area: areaV, servicio: l.servicio, descripcion: l.servicio, total: l.total, formaPago, formapago: formaPago, items: itemDe(l, areaV) });
+        actualizadas.push({ ...v, recibidoPor: l.vendedor, recibidopor: l.vendedor, fecha: datos.fecha, cliente: datos.mascota, area: areaV, servicio: l.servicio, descripcion: l.servicio, total: l.total, ...conPago(i), items: itemDe(l, areaV) });
       } else if (l) {
         const areaN = areaDeServicio(l.servicio, l.area || base.area);
         actualizadas.push({
           id: Date.now() + i, fecha: datos.fecha, cliente: datos.mascota,
           area: areaN, servicio: l.servicio, descripcion: l.servicio,
-          total: l.total, comision: 0, formaPago, formapago: formaPago,
+          total: l.total, comision: 0, ...conPago(i),
           recibidoPor: l.vendedor, recibidopor: l.vendedor, notas: "",
           items: itemDe(l, areaN)
         });
       } else if (v) {
         aBorrar.push(v);
       }
-    }
-
-    // El dinero ya pagado (abonos) se reparte entre las ventas que quedan, cada
-    // una hasta su total (22 dic 2026). Antes se quedaba entero en la primera y
-    // las ventas nuevas contaban OTRA VEZ en Caja.
-    const pool = grupoOriginal.reduce((arr, v) => arr.concat(abonosDe(v)), [])
-      .filter((a) => (Number(a && a.monto) || 0) > 0)
-      .sort((a, b) => String(a.fecha || "").localeCompare(String(b.fecha || "")));
-    if (pool.length) {
-      const reparto = repartirAbonosEnVentas(pool, actualizadas.map((v) => v.total));
-      reparto.forEach((abonos, i) => {
-        actualizadas[i] = Object.assign({}, actualizadas[i], { abonos, abonado: abonadoDe({ abonos }) });
-      });
     }
 
     const idsGrupo = new Set(grupoOriginal.map((x) => String(x.id)));
@@ -6816,7 +6937,15 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
           " de m\xE1s). Revisa los pagos de la factura antes de cuadrar.",
         entidad: "doble_cobro", entidad_id: deMas.clave + "|" + deMas.deMas });
     }
-    return true;
+    // Con pagos registrados manda la cuenta, no la casilla de estado: se dice, en vez de
+    // ensenar un estado en la factura y otro en la lista.
+    const debe = redondeo2(actualizadas.reduce((n, v) => n + montoPorCobrar(v), 0));
+    if (datos.estado !== "pendiente" && debe > 0.5) avisar("A esta factura todav\xEDa le faltan " + RD(debe) +
+      " por pagar, as\xED que sigue PENDIENTE. Entra a Editar y reg\xEDstralo en \u201CRegistrar el pago del cliente\u201D.", "aviso");
+    if (datos.estado === "pendiente" && debe <= 0.5 && actualizadas.some((v) => pagosConMonto(v).length)) {
+      avisar("Esta factura sigue PAGADA: ya tiene registrado el pago completo.", "aviso");
+    }
+    return actualizadas;
   }
   // Borra una factura. Si viene del registro de ventas, borra tambien esas ventas
   // (si no, se volveria a generar sola en el siguiente refresco).
@@ -7009,7 +7138,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       mascota: form.mascota,
       propietario: form.propietario,
       telefono: form.telefono,
-      items: anotarVendedores(form.items.filter((it) => String(it.descripcion || "").trim())
+      items: anotarVendedores(form.items.filter((it) => String(it.descripcion || "").trim()).map(({ ventaId, ...it }) => it)
         .map((it) => it.vendidoAntes === undefined ? { ...it, vendidoPor: vendedorPuesto(it, optsVendedor) } : it)).items,
       itbis: form.itbis,
       subtotal,
@@ -7026,6 +7155,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       const esDeVentas = String(editandoId).startsWith("venta_");
       const numero = editandoNum || nueva.numero;
       let idFinal = editandoId;
+      const cambiosPagos = [];   // para el registro de cambios, cuando se pago en varias partes
 
       if (esDeVentas) {
         // La factura vive en el registro de ventas: se vuelcan ahi los cambios
@@ -7038,10 +7168,19 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
           mascota: (editandoOrig && editandoOrig.mascota) || form.mascota,
           ventaIds: (editandoOrig && editandoOrig.ventaIds) || []
         });
-        volcarFacturaEnVentas(grupo, {
-          fecha: form.fecha, mascota: form.mascota, items: form.items,
-          metodoPago: form.metodoPago, estado: form.estado
+        const { pagos, preguntar } = pagosEnEdicion();
+        const cambiosPago = cambiosReales(pagos, form.cambiosPago);
+        const quedaron = volcarFacturaEnVentas(grupo, {
+          fecha: form.fecha, mascota: form.mascota, items: form.items, cambiosPago, estado: form.estado,
+          metodoPago: pagos.length && !preguntar ? (cambiosPago[pagos[0].clave] || valorForma(pagos[0])) : form.metodoPago
         });
+        if (quedaron) {
+          const ya = pagosDeVentas(quedaron);
+          nueva.metodoPago = nueva.formasPago = ya.length ? textoFormas(ya) : nueva.metodoPago;
+          if (!ya.length) delete nueva.formasPago;
+          nueva.estado = quedaron.some((v) => esPagoPendiente(v)) ? "pendiente" : "pagada";
+        }
+        if (pagos.length > 1) pagos.forEach((p) => { if (cambiosPago[p.clave]) cambiosPagos.push("Pago del " + p.fecha + " por " + RD(p.monto) + ": " + nombrePago(p) + " \u2192 " + nombreForma({ forma: cambiosPago[p.clave] })); });
         // Si cambio la fecha o el nombre de la mascota, el id derivado cambia.
         idFinal = "venta_" + (form.fecha || "") + "_" + (form.mascota || "sin_cliente").toLowerCase().trim().replace(/\s/g, "_") +
           ((String(editandoId).match(/___s.+$/) || [""])[0]);   // una factura separada sigue separada
@@ -7064,7 +7203,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         ncf: fiscalPrevio.ncf || "", ncfTipo: fiscalPrevio.ncfTipo || "", rncCliente: fiscalPrevio.rncCliente || "" };
       // Registro de auditoría con el detalle de lo que cambió en la factura.
       try {
-        const cambios = diffAuditoria(editandoOrig || {}, editada);
+        const cambios = diffAuditoria(editandoOrig || {}, editada).concat(cambiosPagos);
         if (cambios.length) auditar("pc_facturas", "editar", editada, cambios);
       } catch (e) { console.warn("[Auditoría factura]", e); }
       setFacturas((fs) => {
@@ -7176,7 +7315,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         const estadoFact = f.estado === "pendiente" ? "PENDIENTE" : "PAGADA";
         const estadoColor = f.estado === "pendiente" ? "#dc2626" : "#1a6b3a";
         const estadoBg = f.estado === "pendiente" ? "#fee2e2" : "#d4edda";
-        const metodo = f.metodoPago || "";
+        const metodo = formaPagoDeFactura(f);
         return `<div style="display:flex;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap;">
           <span style="background:${estadoBg};color:${estadoColor};border-radius:20px;padding:5px 16px;font-weight:900;font-size:13px;letter-spacing:1px;">${estadoFact}</span>
           ${metodo ? `<span style="background:#f0f4ff;color:#1d4ed8;border-radius:20px;padding:5px 14px;font-weight:700;font-size:12px;">💳 ${metodo}</span>` : ""}
@@ -7347,6 +7486,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     let regCambio = false;
     const gruposOrdenados = Object.values(grupos).sort((a, b) => (a.fecha || "").localeCompare(b.fecha || ""));
     const resultado = gruposOrdenados.map((g, i) => {
+      const pagos = pagosDeVentas(g.items);
       const subtotal = g.items.reduce((s, v) => s + (v.total || 0), 0);
       // ID estable: sin índice posicional (_i) para que no cambie al agregar ventas
       const idEstable = "venta_" + (g.fecha || "") + "_" + (g.cliente || "sin_cliente").toLowerCase().trim().replace(/\s/g, "_") + (g.sufijo || "");
@@ -7373,17 +7513,18 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
         })(),
         items: g.items.flatMap((v) => {
           if (v.items && v.items.length > 0) {
-            return v.items.map(it => ({ ...lineaFacturaDeVenta(it), ...rastroDeRenglon(it, v) }));
+            return v.items.map(it => ({ ...lineaFacturaDeVenta(it), ...rastroDeRenglon(it, v), ventaId: String(v.id) }));
           }
           const _desc = v.descripcion || v.servicio || v.area || "";
           const _parts = _desc.split(",").map(s => s.trim()).filter(Boolean);
-          const _rastro = rastroDeRenglon({ area: v.area }, v);
+          const _rastro = { ...rastroDeRenglon({ area: v.area }, v), ventaId: String(v.id) };
           if (_parts.length <= 1) return [{ descripcion: _desc, cantidad: 1, precio: v.total || 0, descuento: 0, ..._rastro }];
           return _parts.map((s, i) => ({ descripcion: s, cantidad: 1, precio: i === 0 ? (v.total || 0) : 0, descuento: 0, ..._rastro }));
         }),
         // OJO: normalizeRow devuelve formaPago en camelCase; antes se leia
         // "formapago" y por eso toda factura salia como Efectivo/PAGADA.
-        metodoPago: (() => { const fp = g.items[0]?.formaPago || g.items[0]?.formapago || ""; return fp && fp !== "Pago pendiente" ? fp : "Efectivo"; })(),
+        formasPago: textoFormas(pagos),   // lo que se ve en la lista, en la factura y en el recibo
+        metodoPago: pagos.length ? textoFormas(pagos) : (() => { const fp = g.items[0]?.formaPago || g.items[0]?.formapago || ""; return fp && fp !== "Pago pendiente" ? fp : "Efectivo"; })(),
         // Misma regla que el resto de la app (esPagoPendiente): así una factura
         // que se saldó a punta de abonos deja de salir como PENDIENTE, y las
         // variantes del texto ("pendiente", "Pendiente de pago") también cuentan.
@@ -7603,6 +7744,8 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
   }, [resumenClientes, ordenClientes]);
   if (vista === "nueva") {
     const { subtotal, itbisAmt, total } = calcTotales(form.items, form.itbis);
+    const ed = pagosEnEdicion();   // los pagos que ya tiene la factura que se edita
+    const estiloMetodo = { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #1a6b3a", fontSize: 13, fontWeight: 600, background: "#fff" };
     // Grooming previo + 1 si esta visita agrega una fecha nueva con grooming
     // Se puede guardar si hay al menos un servicio CON descripción, o si el
     // cliente viene solo a dejar dinero en fondo (antes esto bloqueaba el botón).
@@ -7645,7 +7788,11 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
           )
         )
       )
-    )), /* @__PURE__ */ React.createElement(Input, { label: "Nombre mascota", value: form.mascota, onChange: (v) => setField("mascota", v) }), form.mascota && /* @__PURE__ */ React.createElement("button", { onClick: () => { const c = resumenClientes.find(r => r.mascota.toLowerCase() === form.mascota.toLowerCase()); if (c) setClienteDetalle(c); else avisar("No hay facturas previas para " + form.mascota + " todav\xEDa."); }, style: { background: C.azulL, color: C.azul, border: "1px solid " + C.azul, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, width: "100%" } }, "📋 Ver historial de " + form.mascota), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: form.mascota, clientes, compacto: true }), /* @__PURE__ */ React.createElement(Input, { label: "Propietario", value: form.propietario, onChange: (v) => setField("propietario", v) }), /* @__PURE__ */ React.createElement(Input, { label: "Tel\xE9fono", value: form.telefono, onChange: (v) => setField("telefono", v) })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Factura"), /* @__PURE__ */ React.createElement(Input, { label: "Fecha", type: "date", value: form.fecha, onChange: (v) => setField("fecha", v) }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "M\xE9todo de pago *"), /* @__PURE__ */ React.createElement("select", { value: form.metodoPago || "Efectivo", onChange: (e) => setField("metodoPago", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #1a6b3a", fontSize: 13, fontWeight: 600 } }, ...opcionesMetodoPago("Efectivo", form.metodoPago))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "Estado de pago"), /* @__PURE__ */ React.createElement("select", { value: form.estado || "pagada", onChange: (e) => setField("estado", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #e0e4e8", fontSize: 13, fontWeight: 600, color: form.estado === "pendiente" ? "#dc2626" : "#1a6b3a" } }, /* @__PURE__ */ React.createElement("option", { value: "pagada" }, "\u2705 PAGADA"), /* @__PURE__ */ React.createElement("option", { value: "pendiente" }, "\u23F3 PENDIENTE"))), editandoId && editandoOrig && /* @__PURE__ */ React.createElement(PagoDeFactura, { factura: editandoOrig, ventas, setVentas, lineasForm: form.items }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", alignItems: "center", gap: 10 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", id: "itbis", checked: form.itbis, onChange: (e) => setField("itbis", e.target.checked), style: { width: 16, height: 16, cursor: "pointer" } }), /* @__PURE__ */ React.createElement("label", { htmlFor: "itbis", style: { fontSize: 13, cursor: "pointer" } }, "Aplicar ITBIS (18%)")), /* @__PURE__ */ React.createElement(Input, { label: "Notas (opcional)", value: form.notas, onChange: (v) => setField("notas", v) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Servicios / Productos"), form.items.map((item, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "pc-linea-factura", style: { display: "grid", gridTemplateColumns: "3fr 80px 100px 80px 110px auto", gap: 10, marginBottom: 10, alignItems: "end" } }, /* @__PURE__ */ React.createElement("div", null, i === 0 && /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, color: C.grisd, display: "block", marginBottom: 4 } }, "Descripci\xF3n"), /* @__PURE__ */ React.createElement("div", { style: { position: "relative" } }, /* @__PURE__ */ React.createElement(
+    )), /* @__PURE__ */ React.createElement(Input, { label: "Nombre mascota", value: form.mascota, onChange: (v) => setField("mascota", v) }), form.mascota && /* @__PURE__ */ React.createElement("button", { onClick: () => { const c = resumenClientes.find(r => r.mascota.toLowerCase() === form.mascota.toLowerCase()); if (c) setClienteDetalle(c); else avisar("No hay facturas previas para " + form.mascota + " todav\xEDa."); }, style: { background: C.azulL, color: C.azul, border: "1px solid " + C.azul, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, width: "100%" } }, "📋 Ver historial de " + form.mascota), /* @__PURE__ */ React.createElement(AlertaMedica, { nombre: form.mascota, clientes, compacto: true }), /* @__PURE__ */ React.createElement(Input, { label: "Propietario", value: form.propietario, onChange: (v) => setField("propietario", v) }), /* @__PURE__ */ React.createElement(Input, { label: "Tel\xE9fono", value: form.telefono, onChange: (v) => setField("telefono", v) })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Factura"), /* @__PURE__ */ React.createElement(Input, { label: "Fecha", type: "date", value: form.fecha, onChange: (v) => setField("fecha", v) }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "M\xE9todo de pago *"), ed.pagos.length > 0 && React.createElement(FormasDePago, { pagos: ed.pagos, cambios: form.cambiosPago, estilo: estiloMetodo,
+      onCambiar: (clave, forma) => setForm((fm) => ({ ...fm, cambiosPago: { ...(fm.cambiosPago || {}), [clave]: forma } })) }), ed.preguntar && React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", margin: "10px 0 4px" } }, "\xBFC\xF3mo pag\xF3 lo que faltaba o lo que se agreg\xF3?"), (!ed.pagos.length || ed.preguntar) && /* @__PURE__ */ React.createElement("select", { value: form.metodoPago || "Efectivo", onChange: (e) => setField("metodoPago", e.target.value), style: estiloMetodo }, ...opcionesMetodoPago("Efectivo", form.metodoPago))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 12, color: C.grisd, display: "block", marginBottom: 4 } }, "Estado de pago"), /* @__PURE__ */ React.createElement("select", { value: form.estado || "pagada", onChange: (e) => setField("estado", e.target.value), style: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #e0e4e8", fontSize: 13, fontWeight: 600, color: form.estado === "pendiente" ? "#dc2626" : "#1a6b3a" } }, /* @__PURE__ */ React.createElement("option", { value: "pagada" }, "\u2705 PAGADA"), /* @__PURE__ */ React.createElement("option", { value: "pendiente" }, "\u23F3 PENDIENTE"))), editandoId && editandoOrig && /* @__PURE__ */ React.createElement(PagoDeFactura, { factura: editandoOrig, ventas, setVentas, lineasForm: form.items,
+      formaLigada: ed.pagos.length ? null : valorForma({ forma: form.metodoPago }),
+      onForma: (x) => { if (!ed.pagos.length) setField("metodoPago", x === "efectivo" ? "Efectivo" : x); },
+      onRegistrado: (saldada) => setField("estado", saldada ? "pagada" : "pendiente") }), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", alignItems: "center", gap: 10 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", id: "itbis", checked: form.itbis, onChange: (e) => setField("itbis", e.target.checked), style: { width: 16, height: 16, cursor: "pointer" } }), /* @__PURE__ */ React.createElement("label", { htmlFor: "itbis", style: { fontSize: 13, cursor: "pointer" } }, "Aplicar ITBIS (18%)")), /* @__PURE__ */ React.createElement(Input, { label: "Notas (opcional)", value: form.notas, onChange: (v) => setField("notas", v) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Servicios / Productos"), form.items.map((item, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "pc-linea-factura", style: { display: "grid", gridTemplateColumns: "3fr 80px 100px 80px 110px auto", gap: 10, marginBottom: 10, alignItems: "end" } }, /* @__PURE__ */ React.createElement("div", null, i === 0 && /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, color: C.grisd, display: "block", marginBottom: 4 } }, "Descripci\xF3n"), /* @__PURE__ */ React.createElement("div", { style: { position: "relative" } }, /* @__PURE__ */ React.createElement(
       "input",
       {
         value: item.descripcion,
@@ -7670,7 +7817,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
             // Mascota de los dueños: el grooming entra en 0 automáticamente.
             const areaCat = s.grupo === "Grooming" ? "grooming" : s.grupo === "Veterinaria" ? "veterinaria" : "farmacia";
             const gratis = esCortesiaCasa(form.mascota, areaCat);
-            setForm((fm) => { const its = [...fm.items]; its[i] = { cantidad: its[i].cantidad, descuento: its[i].descuento, descripcion: s.nombre + (gratis ? " (cortesía casa)" : ""), precio: gratis ? 0 : s.precio, area: areaCat, ...(s.prodId != null ? { prodId: s.prodId } : {}) }; return { ...fm, items: its }; });
+            setForm((fm) => { const its = [...fm.items]; its[i] = { cantidad: its[i].cantidad, descuento: its[i].descuento, ...(its[i].ventaId != null ? { ventaId: its[i].ventaId } : {}), descripcion: s.nombre + (gratis ? " (cortesía casa)" : ""), precio: gratis ? 0 : s.precio, area: areaCat, ...(s.prodId != null ? { prodId: s.prodId } : {}) }; return { ...fm, items: its }; });
             setSugItem(null);
           },
           style: { padding: "8px 10px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, borderBottom: "1px solid #f4f5f6", fontSize: 13 }
@@ -7738,7 +7885,9 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
     ), /* @__PURE__ */ React.createElement("button", { onClick: () => { setEditandoId(null); setEditandoNum(""); setEditandoOrig(null); setSugItem(null); setVista("lista"); }, style: { background: "none", border: `1px solid #e0e4e8`, borderRadius: 10, padding: "14px 20px", fontSize: 14, cursor: "pointer" } }, "Cancelar"), motivoBloqueo && React.createElement("div", { style: { alignSelf: "center", fontSize: 12.5, color: "#b45309", fontWeight: 600 } }, "\u26A0\uFE0F " + motivoBloqueo)));
   }
   if (vista === "ver" && facturaActual) {
-    const f = facturaActual;
+    // La factura tal como sale en la lista (mismas ventas, mismos pagos), no la copia que quedo al
+    // abrirla o guardarla: esa decia una forma de pago y la lista otra (1 ene 2027).
+    const f = { ...facturaActual, ...(todasFacturas.find((x) => String(x.id) === String(facturaActual.id)) || {}) };
     const { subtotal, itbisAmt, total } = calcTotales(f.items, f.itbis);
     const gLealtad = facturaTieneBano(f) ? calcGroomingLealtad(f.mascota) : 0;
     const movsFondo = (depositos || []).filter((d) => String(d.facturaId || "") === String(f.id));
@@ -7763,7 +7912,7 @@ function Facturas({ ventas, setVentas, deleteVenta, clientes, citas = [], setCit
       if (!String(f.id).startsWith("venta_")) return null;
       if (estaSeparada(f)) return React.createElement("button", { onClick: () => unirFactura(f), title: "Volver a juntarla con las demás ventas de ese día", style: { background: "#fef3c7", color: "#92400e", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontSize: 13, fontWeight: 700 } }, "🔗 Unir con las del día");
       return ventasDeFactura(f).length > 1 ? React.createElement("button", { onClick: () => separarFactura(f), title: "Emitir una factura por cada venta de ese día", style: { background: "#f3e8ff", color: "#6b21a8", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontSize: 13, fontWeight: 700 } }, "✂️ Separar en facturas") : null;
-    })(), React.createElement("button", { onClick: () => borrarFactura(f, () => setVista("lista")), style: { background: "#fee2e2", color: "#dc2626", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontSize: 13, fontWeight: 700 } }, "\u{1F5D1}\uFE0F Borrar")), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", marginBottom: 20, paddingBottom: 16, borderBottom: `2px solid ${C.verde}` } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: C.verde } }, "\u{1F43E} PetColinas"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginTop: 4 } }, "Plaza Las Colinas, Santo Domingo Oeste"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd } }, "petcolinasrd@gmail.com")), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: C.grisd, textTransform: "uppercase", letterSpacing: 1 } }, "Factura"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 26, fontWeight: 800, color: C.verde } }, "#", f.numero), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd } }, "Fecha: ", f.fecha), /* @__PURE__ */ React.createElement(Badge, { color: f.estado === "pendiente" ? "#dc2626" : C.verde }, f.estado === "pendiente" ? "\u23F3 PENDIENTE" : "\u2713 PAGADA"), f.metodoPago && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: C.grisd, marginTop: 4 } }, "\uD83D\uDCB3 ", f.metodoPago), gLealtad > 0 && /* @__PURE__ */ React.createElement("div", { style: {
+    })(), React.createElement("button", { onClick: () => borrarFactura(f, () => setVista("lista")), style: { background: "#fee2e2", color: "#dc2626", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontSize: 13, fontWeight: 700 } }, "\u{1F5D1}\uFE0F Borrar")), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", marginBottom: 20, paddingBottom: 16, borderBottom: `2px solid ${C.verde}` } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: C.verde } }, "\u{1F43E} PetColinas"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd, marginTop: 4 } }, "Plaza Las Colinas, Santo Domingo Oeste"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd } }, "petcolinasrd@gmail.com")), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: C.grisd, textTransform: "uppercase", letterSpacing: 1 } }, "Factura"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 26, fontWeight: 800, color: C.verde } }, "#", f.numero), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd } }, "Fecha: ", f.fecha), /* @__PURE__ */ React.createElement(Badge, { color: f.estado === "pendiente" ? "#dc2626" : C.verde }, f.estado === "pendiente" ? "\u23F3 PENDIENTE" : "\u2713 PAGADA"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: C.grisd, marginTop: 4 } }, "\uD83D\uDCB3 ", formaPagoDeFactura(f)), gLealtad > 0 && /* @__PURE__ */ React.createElement("div", { style: {
       marginTop: 6,
       background: gLealtad >= 10 ? "#d4edda" : "#fff3cd",
       color: gLealtad >= 10 ? "#155724" : "#856404",
@@ -9167,7 +9316,7 @@ function ExportarExcel({ ventas, gastos, clientes, pagosNom, empleados, inventar
       "Total (RD$)": fmt(v.total),
       "Descuento (RD$)": fmt(v.descuento),
       "Comisión (RD$)": fmt(v.comision),
-      "Forma de Pago": v.formaPago || v.formapago || "",
+      "Forma de Pago": formaPagoDeVenta(v),
       "Recibido Por": v.recibidoPor || v.recibidopor || "",
       "Cobrado Por": v.cobradoPor || v.cobradopor || "",
       "Notas": v.notas || ""
@@ -9826,6 +9975,13 @@ function ModalPagosPendientes({ ventas, setVentas, clientes, onClose }) {
   function marcarPagada(v) {
     var forma = metodoPago === "efectivo" ? "Efectivo" : metodoPago;
     var updated = Object.assign({}, v, { formaPago: forma, formapago: forma });
+    var cambio = { formapago: forma };
+    // Con abonos, lo que faltaba entra como otro pago: sin esto la venta seguia debiendo y la
+    // lista mostraba solo la forma del abono (1 ene 2027).
+    if (pagosConMonto(v).length) {
+      updated = repartirCobro([v], saldoDe(v), metodoPago, "", usuarioActual())[0];
+      cambio = { formapago: updated.formapago, abonos: updated.abonos, abonado: updated.abonado, fecharecordatorio: null };
+    }
     // Guardar en localStorage como fuente de verdad local (resiliente a errores de RLS en Supabase)
     try {
       var pagosConf = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}");
@@ -9833,7 +9989,7 @@ function ModalPagosPendientes({ ventas, setVentas, clientes, onClose }) {
       guardarLocal("pc_pagos_conf", pagosConf);
     } catch (e) {}
     setVentas(function(prev) { return prev.map(function(x) { return String(x.id) === String(v.id) ? updated : x; }); });
-    supaFetch("pc_ventas", "PATCH", { formapago: forma }, "?id=eq." + encodeURIComponent(v.id));
+    supaFetch("pc_ventas", "PATCH", cambio, "?id=eq." + encodeURIComponent(v.id));
     setPagandoId(null);
   }
   function abrirWhatsApp(v) {
@@ -12550,7 +12706,7 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", fontWeight: 600 } }, v.cliente || "\u2014"),
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", color: C.grisd, fontSize: 12, maxWidth: 200 } }, v.servicio || v.descripcion || v.area || "\u2014"),
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px" } }, /* @__PURE__ */ React.createElement(Badge, { color: v.area === "grooming" ? C.verde : v.area === "veterinaria" ? C.azul : v.area === "farmacia" ? C.gold : C.naranja }, v.area)),
-    /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", fontSize:11 } }, (() => { const fp = v.formapago||v.formaPago||""; if(!fp) return "—"; if(fp.toLowerCase().includes("efectivo")) return "💵 Efectivo"; if(fp.toLowerCase().includes("tarjeta")) return "💳 Tarjeta"; if(fp.toLowerCase().includes("popular")) return "🏦 Popular"; if(fp.toLowerCase().includes("reservas")||fp.toLowerCase().includes("reserv")) return "🏦 Reservas"; if(fp.toLowerCase().includes("bhd")) return "🏦 BHD"; if(fp.toLowerCase().includes("bremer")) return "🏦 Bremer"; if(fp.toLowerCase().includes("transfer")) return "🏦 " + fp.replace(/transferencias*/i,"").trim(); return fp; })()),
+    /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", fontSize:11 } }, (() => { const fp = formaPagoDeVenta(v); if(!fp) return "—"; if(fp.includes(" + ")) return fp; if(fp.toLowerCase().includes("efectivo")) return "💵 Efectivo"; if(fp.toLowerCase().includes("tarjeta")) return "💳 Tarjeta"; if(fp.toLowerCase().includes("popular")) return "🏦 Popular"; if(fp.toLowerCase().includes("reservas")||fp.toLowerCase().includes("reserv")) return "🏦 Reservas"; if(fp.toLowerCase().includes("bhd")) return "🏦 BHD"; if(fp.toLowerCase().includes("bremer")) return "🏦 Bremer"; if(fp.toLowerCase().includes("transfer")) return "🏦 " + fp.replace(/transferencias*/i,"").trim(); return fp; })()),
     /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 12px", fontWeight: 700, color: C.verde } }, RD(v.total))
   ))))), semanaModal && /* @__PURE__ */ React.createElement(
     "div",
@@ -12592,7 +12748,7 @@ function Dashboard({ totalVentas: _tv, totalEgresos: _te, utilidad: _u, totalNom
       )),
       semanaModal.tipo === "venta" ? (
         // Detalle de venta individual
-        /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement(Badge, { color: semanaModal.venta.area === "grooming" ? C.verde : semanaModal.venta.area === "veterinaria" ? C.azul : C.gold }, semanaModal.venta.area)), /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 10, padding: "14px 16px", marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 4 } }, "Servicio / Producto"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14 } }, semanaModal.venta.servicio || semanaModal.venta.descripcion || "\u2014")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, semanaModal.venta.comision > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.azul } }, /* @__PURE__ */ React.createElement("span", null, "Comisi\xF3n empleado"), /* @__PURE__ */ React.createElement("strong", null, RD(semanaModal.venta.comision))), semanaModal.venta.formapago && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "Forma de pago"), /* @__PURE__ */ React.createElement("strong", null, semanaModal.venta.formapago)), /* @__PURE__ */ React.createElement("div", { style: {
+        /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement(Badge, { color: semanaModal.venta.area === "grooming" ? C.verde : semanaModal.venta.area === "veterinaria" ? C.azul : C.gold }, semanaModal.venta.area)), /* @__PURE__ */ React.createElement("div", { style: { background: "#f8f9fa", borderRadius: 10, padding: "14px 16px", marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 4 } }, "Servicio / Producto"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14 } }, semanaModal.venta.servicio || semanaModal.venta.descripcion || "\u2014")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, semanaModal.venta.comision > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.azul } }, /* @__PURE__ */ React.createElement("span", null, "Comisi\xF3n empleado"), /* @__PURE__ */ React.createElement("strong", null, RD(semanaModal.venta.comision))), formaPagoDeVenta(semanaModal.venta) && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, color: C.grisd } }, /* @__PURE__ */ React.createElement("span", null, "Forma de pago"), /* @__PURE__ */ React.createElement("strong", null, formaPagoDeVenta(semanaModal.venta))), /* @__PURE__ */ React.createElement("div", { style: {
           display: "flex",
           justifyContent: "space-between",
           fontWeight: 800,
@@ -14704,7 +14860,7 @@ items.length > 0 && /* @__PURE__ */ React.createElement(Btn, { onClick: handleAd
             )
           )
         )
-      ), editandoVenta ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gap: 10, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Cliente"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.cliente || "", onChange: e => setVentaEditForm({...ventaEditForm, cliente: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Fecha"), /* @__PURE__ */ React.createElement("input", { type: "date", value: ventaEditForm.fecha || "", onChange: e => setVentaEditForm({...ventaEditForm, fecha: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "\xC1rea"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.area || "grooming", onChange: e => setVentaEditForm({...ventaEditForm, area: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "grooming" }, "Grooming"), /* @__PURE__ */ React.createElement("option", { value: "veterinaria" }, "Veterinaria"), /* @__PURE__ */ React.createElement("option", { value: "farmacia" }, "Farmacia"), /* @__PURE__ */ React.createElement("option", { value: "tienda" }, "Tienda"), /* @__PURE__ */ React.createElement("option", { value: "mixta" }, "Mixta"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Descripci\xF3n / Servicio"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.descripcion || "", onChange: e => setVentaEditForm({...ventaEditForm, descripcion: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), React.createElement(EditorItemsVenta, { items: ventaEditForm.items || [], setItems: (nv) => { const arr = typeof nv === "function" ? nv(ventaEditForm.items || []) : nv; const t = arr.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0); const c = arr.reduce((n, it) => n + (Number(it.comision) || 0), 0); setVentaEditForm({ ...ventaEditForm, items: arr, total: arr.length ? t : ventaEditForm.total, comision: arr.length ? c : ventaEditForm.comision, descripcion: arr.length ? arr.map((it) => it.nombre || it.descripcion || "").filter(Boolean).join(" + ") : ventaEditForm.descripcion }); }, tarifasGrooming, tarifasVet, inventario }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Forma de pago"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.formapago || "", onChange: e => setVentaEditForm({...ventaEditForm, formapago: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "Pago pendiente" }, "\u23F3 Pago pendiente"), ...opcionesMetodoPago("efectivo", /pendiente/i.test(ventaEditForm.formapago || "") ? "" : ventaEditForm.formapago))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Total (RD$)"), /* @__PURE__ */ React.createElement("input", { type: "number", value: ventaEditForm.total || 0, onChange: e => setVentaEditForm({...ventaEditForm, total: parseFloat(e.target.value) || 0}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => { /* El formulario solo traia formapago en minuscula, asi que formaPago (camelCase) se quedaba con el valor viejo y denormalizeRow lo prefiere al guardar: el cambio de forma de pago se descartaba en silencio. Se escriben ambas. */ const fp = ventaEditForm.formapago || ""; /* Quien vendio cada renglon (30 dic 2026). */ const faltaVend = sinVendedor(ventaEditForm.items, optsVendedor); if (faltaVend.length) return avisar(mensajeSinVendedor(faltaVend), "error"); const anotada = anotarVendedores((Array.isArray(ventaEditForm.items) ? ventaEditForm.items : []).map((it) => it.vendidoAntes === undefined ? { ...it, vendidoPor: vendedorPuesto(it, optsVendedor) } : it), ventaDetalle.recibidopor || ventaDetalle.recibidoPor || ""); const its = anotada.items; const updated = { ...ventaDetalle, ...ventaEditForm, items: its, recibidopor: anotada.recibidopor, recibidoPor: anotada.recibidopor, total: its.length ? its.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0) : (Number(ventaEditForm.total) || 0), comision: Number(ventaEditForm.comision) || 0, servicio: ventaEditForm.descripcion, descripcion: ventaEditForm.descripcion, formapago: fp, formaPago: fp }; /* Stock (16 dic 2026): editar la venta desde su detalle no movia el inventario. Agregarle un producto no lo descontaba (Daldog 3 kg de Yara, 18 nov) y quitarlo no lo devolvia. Ahora solo se mueve la diferencia, como en Facturas y en Facturar del portal; sin stock no se guarda. */ const difStk = String(updated.fecha || ventaDetalle.fecha || "").slice(0, 10) >= FECHA_INICIO_STOCK ? diferenciaStockFactura(ventaDetalle.items, its, inventario) : { descontar: [], devolver: [] }; const guardarEditVenta = () => { setVentas(prev => prev.map(v => String(v.id) === String(ventaDetalle.id) ? updated : v)); try { const pc = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}"); pc[String(ventaDetalle.id)] = fp; guardarLocal("pc_pagos_conf", pc); } catch (e) {} try { const camb = diffAuditoria(ventaDetalle, updated); if (camb.length) auditar("pc_ventas", "editar", updated, camb); } catch (e) {} upsertOne("pc_ventas", updated).catch(e => console.error("[editVenta]", e)); setVentaDetalle(updated); setEditandoVenta(false); }; (async () => { const r = await moverStockEdicion(difStk, "venta de " + (updated.cliente || "un cliente")); if (!r.ok) { avisar(r.error || mensajeSinStock(r.faltantes), "error"); return; } pedirConfirmarStockEdicion("Se edit\xF3 la venta de " + (updated.cliente || "un cliente") + " del " + (updated.fecha || "") + ".", ventaDetalle.items || [], ventaDetalle.fecha, r, inventario); guardarEditVenta(); })().catch(() => avisar("No se pudo ajustar el inventario de la venta.", "error")); }, style: { flex: 1, background: C.verde, color: "#fff", border: "none", cursor: "pointer", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700 } }, "\u2714 Guardar cambios"), /* @__PURE__ */ React.createElement("button", { onClick: () => setEditandoVenta(false), style: { background: "#f1f5f9", color: C.grisd, border: "none", cursor: "pointer", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700 } }, "Cancelar"))) : /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde } }, /* @__PURE__ */ React.createElement("span", null, "TOTAL"), /* @__PURE__ */ React.createElement("span", null, RD(ventaDetalle.total)))))));
+      ), editandoVenta ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gap: 10, marginBottom: 14 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Cliente"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.cliente || "", onChange: e => setVentaEditForm({...ventaEditForm, cliente: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Fecha"), /* @__PURE__ */ React.createElement("input", { type: "date", value: ventaEditForm.fecha || "", onChange: e => setVentaEditForm({...ventaEditForm, fecha: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "\xC1rea"), /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.area || "grooming", onChange: e => setVentaEditForm({...ventaEditForm, area: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "grooming" }, "Grooming"), /* @__PURE__ */ React.createElement("option", { value: "veterinaria" }, "Veterinaria"), /* @__PURE__ */ React.createElement("option", { value: "farmacia" }, "Farmacia"), /* @__PURE__ */ React.createElement("option", { value: "tienda" }, "Tienda"), /* @__PURE__ */ React.createElement("option", { value: "mixta" }, "Mixta"))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Descripci\xF3n / Servicio"), /* @__PURE__ */ React.createElement("input", { value: ventaEditForm.descripcion || "", onChange: e => setVentaEditForm({...ventaEditForm, descripcion: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } })), React.createElement(EditorItemsVenta, { items: ventaEditForm.items || [], setItems: (nv) => { const arr = typeof nv === "function" ? nv(ventaEditForm.items || []) : nv; const t = arr.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0); const c = arr.reduce((n, it) => n + (Number(it.comision) || 0), 0); setVentaEditForm({ ...ventaEditForm, items: arr, total: arr.length ? t : ventaEditForm.total, comision: arr.length ? c : ventaEditForm.comision, descripcion: arr.length ? arr.map((it) => it.nombre || it.descripcion || "").filter(Boolean).join(" + ") : ventaEditForm.descripcion }); }, tarifasGrooming, tarifasVet, inventario }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Forma de pago"), pagosConMonto(ventaDetalle).length ? React.createElement(FormasDePago, { pagos: pagosDeVentas([ventaDetalle]), cambios: ventaEditForm.cambiosPago, onCambiar: (clave, forma) => setVentaEditForm({ ...ventaEditForm, cambiosPago: { ...(ventaEditForm.cambiosPago || {}), [clave]: forma } }), estilo: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }) : /* @__PURE__ */ React.createElement("select", { value: ventaEditForm.formapago || "", onChange: e => setVentaEditForm({...ventaEditForm, formapago: e.target.value}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, background: "#fff", boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("option", { value: "Pago pendiente" }, "\u23F3 Pago pendiente"), ...opcionesMetodoPago("efectivo", /pendiente/i.test(ventaEditForm.formapago || "") ? "" : ventaEditForm.formapago))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", display: "block", marginBottom: 4 } }, "Total (RD$)"), /* @__PURE__ */ React.createElement("input", { type: "number", value: ventaEditForm.total || 0, onChange: e => setVentaEditForm({...ventaEditForm, total: parseFloat(e.target.value) || 0}), style: { width: "100%", padding: "8px 10px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } }, /* @__PURE__ */ React.createElement("button", { onClick: () => { /* El formulario solo traia formapago en minuscula, asi que formaPago (camelCase) se quedaba con el valor viejo y denormalizeRow lo prefiere al guardar: el cambio de forma de pago se descartaba en silencio. Se escriben ambas. */ const { cambiosPago, formapago: fpForm, ...camposVenta } = ventaEditForm; /* Quien vendio cada renglon (30 dic 2026). */ const faltaVend = sinVendedor(ventaEditForm.items, optsVendedor); if (faltaVend.length) return avisar(mensajeSinVendedor(faltaVend), "error"); const anotada = anotarVendedores((Array.isArray(ventaEditForm.items) ? ventaEditForm.items : []).map((it) => it.vendidoAntes === undefined ? { ...it, vendidoPor: vendedorPuesto(it, optsVendedor) } : it), ventaDetalle.recibidopor || ventaDetalle.recibidoPor || ""); const its = anotada.items; /* La forma de pago va al abono tambien (1 ene 2027): ver ventaConPago. */ const updated = ventaConPago({ ...ventaDetalle, ...camposVenta, items: its, recibidopor: anotada.recibidopor, recibidoPor: anotada.recibidopor, total: its.length ? its.reduce((n, it) => n + (Number(it.subtotal ?? it.precio) || 0), 0) : (Number(ventaEditForm.total) || 0), comision: Number(ventaEditForm.comision) || 0, servicio: ventaEditForm.descripcion, descripcion: ventaEditForm.descripcion }, fpForm || "", cambiosPago); /* Stock (16 dic 2026): editar la venta desde su detalle no movia el inventario. Agregarle un producto no lo descontaba (Daldog 3 kg de Yara, 18 nov) y quitarlo no lo devolvia. Ahora solo se mueve la diferencia, como en Facturas y en Facturar del portal; sin stock no se guarda. */ const difStk = String(updated.fecha || ventaDetalle.fecha || "").slice(0, 10) >= FECHA_INICIO_STOCK ? diferenciaStockFactura(ventaDetalle.items, its, inventario) : { descontar: [], devolver: [] }; const guardarEditVenta = () => { setVentas(prev => prev.map(v => String(v.id) === String(ventaDetalle.id) ? updated : v)); try { const pc = JSON.parse(localStorage.getItem("pc_pagos_conf") || "{}"); pc[String(ventaDetalle.id)] = updated.formapago; guardarLocal("pc_pagos_conf", pc); } catch (e) {} try { const camb = diffAuditoria({ ...ventaDetalle, formapago: formaPagoDeVenta(ventaDetalle), formaPago: undefined }, { ...updated, formapago: formaPagoDeVenta(updated), formaPago: undefined }); if (camb.length) auditar("pc_ventas", "editar", updated, camb); } catch (e) {} upsertOne("pc_ventas", updated).catch(e => console.error("[editVenta]", e)); setVentaDetalle(updated); setEditandoVenta(false); }; (async () => { const r = await moverStockEdicion(difStk, "venta de " + (updated.cliente || "un cliente")); if (!r.ok) { avisar(r.error || mensajeSinStock(r.faltantes), "error"); return; } pedirConfirmarStockEdicion("Se edit\xF3 la venta de " + (updated.cliente || "un cliente") + " del " + (updated.fecha || "") + ".", ventaDetalle.items || [], ventaDetalle.fecha, r, inventario); guardarEditVenta(); })().catch(() => avisar("No se pudo ajustar el inventario de la venta.", "error")); }, style: { flex: 1, background: C.verde, color: "#fff", border: "none", cursor: "pointer", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700 } }, "\u2714 Guardar cambios"), /* @__PURE__ */ React.createElement("button", { onClick: () => setEditandoVenta(false), style: { background: "#f1f5f9", color: C.grisd, border: "none", cursor: "pointer", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700 } }, "Cancelar"))) : /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde } }, /* @__PURE__ */ React.createElement("span", null, "TOTAL"), /* @__PURE__ */ React.createElement("span", null, RD(ventaDetalle.total)))))));
 }
 // ─── INVENTARIO DESDE LA FACTURA DEL PROVEEDOR (M23, 26 oct 2026) ───────────
 // Victor sube la foto (o el PDF) de la factura; la Edge Function
@@ -17310,7 +17466,7 @@ function Reportes({ ventas, gastos, pagosNom, empleados }) {
       id: String(v.id) + "_" + i,
       ordenId: Number(v.id) || 0,
       cliente: v.cliente,
-      formapago: v.formapago,
+      formapago: formaPagoDeVenta(v),
       servicio: it.nombre,
       area: it.area,
       total: it.total
@@ -17359,7 +17515,7 @@ function Reportes({ ventas, gastos, pagosNom, empleados }) {
   function exportarCSV() {
     const rows = [
       ["Fecha","Cliente","\u00c1rea","Descripci\xF3n","Total","Forma de Pago"],
-      ...ventasMes.map(v => [v.fecha, v.cliente||"", v.area||"", (v.descripcion||"").replace(/,/g,";"),(v.total||0), v.formapago||""])
+      ...ventasMes.map(v => [v.fecha, v.cliente||"", v.area||"", (v.descripcion||"").replace(/,/g,";"),(v.total||0), formaPagoDeVenta(v)])
     ];
     const csv = rows.map(r => r.join(",")).join("\n");
     const blob = new Blob(["\uFEFF"+csv], { type: "text/csv;charset=utf-8;" });
@@ -19200,7 +19356,7 @@ function CRM({ clientes, setClientes, deleteCliente, onVirtualFusion, ventas, se
           })
         )
       );
-    })(), ventaDetalleModal && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2000, padding: 20 }, onClick: () => setVentaDetalleModal(null) }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 18, padding: 28, width: "100%", maxWidth: 480, maxHeight: "90vh", overflowY: "auto" }, onClick: e => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 17, fontWeight: 800 } }, "📋 Detalle del servicio"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd } }, ventaDetalleModal.fecha)), /* @__PURE__ */ React.createElement("button", { onClick: () => setVentaDetalleModal(null), style: { background: "none", border: "none", fontSize: 22, cursor: "pointer", color: C.grisd } }, "✕")), /* @__PURE__ */ React.createElement(InfoRow, { label: "Fecha", val: ventaDetalleModal.fecha }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Cliente / Mascota", val: ventaDetalleModal.cliente }), /* @__PURE__ */ React.createElement(InfoRow, { label: "\xC1rea", val: ventaDetalleModal.area }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Descripci\xF3n", val: ventaDetalleModal.descripcion || ventaDetalleModal.servicio }), ventaDetalleModal.items && ventaDetalleModal.items.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { margin: "10px 0", padding: "10px 14px", background: "#f8f9fa", borderRadius: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 } }, "Desglose"), ventaDetalleModal.items.map((it, idx) => /* @__PURE__ */ React.createElement("div", { key: idx, style: { display: "flex", justifyContent: "space-between", fontSize: 13, padding: "4px 0", borderBottom: "1px solid #eee" } }, /* @__PURE__ */ React.createElement("span", null, it.nombre, it.descPct > 0 && " (-" + it.descPct + "%)"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700 } }, RD(it.subtotal || it.precio || 0))))), /* @__PURE__ */ React.createElement(InfoRow, { label: "Total", val: RD(ventaDetalleModal.total) }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Forma de pago", val: ventaDetalleModal.formapago || ventaDetalleModal.formaPago }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Atendido por", val: ventaDetalleModal.recibidopor }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Cobrado por", val: ventaDetalleModal.cobradopor }))));
+    })(), ventaDetalleModal && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2000, padding: 20 }, onClick: () => setVentaDetalleModal(null) }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 18, padding: 28, width: "100%", maxWidth: 480, maxHeight: "90vh", overflowY: "auto" }, onClick: e => e.stopPropagation() }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 17, fontWeight: 800 } }, "📋 Detalle del servicio"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: C.grisd } }, ventaDetalleModal.fecha)), /* @__PURE__ */ React.createElement("button", { onClick: () => setVentaDetalleModal(null), style: { background: "none", border: "none", fontSize: 22, cursor: "pointer", color: C.grisd } }, "✕")), /* @__PURE__ */ React.createElement(InfoRow, { label: "Fecha", val: ventaDetalleModal.fecha }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Cliente / Mascota", val: ventaDetalleModal.cliente }), /* @__PURE__ */ React.createElement(InfoRow, { label: "\xC1rea", val: ventaDetalleModal.area }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Descripci\xF3n", val: ventaDetalleModal.descripcion || ventaDetalleModal.servicio }), ventaDetalleModal.items && ventaDetalleModal.items.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { margin: "10px 0", padding: "10px 14px", background: "#f8f9fa", borderRadius: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: C.grisd, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 } }, "Desglose"), ventaDetalleModal.items.map((it, idx) => /* @__PURE__ */ React.createElement("div", { key: idx, style: { display: "flex", justifyContent: "space-between", fontSize: 13, padding: "4px 0", borderBottom: "1px solid #eee" } }, /* @__PURE__ */ React.createElement("span", null, it.nombre, it.descPct > 0 && " (-" + it.descPct + "%)"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700 } }, RD(it.subtotal || it.precio || 0))))), /* @__PURE__ */ React.createElement(InfoRow, { label: "Total", val: RD(ventaDetalleModal.total) }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Forma de pago", val: formaPagoDeVenta(ventaDetalleModal) }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Atendido por", val: ventaDetalleModal.recibidopor }), /* @__PURE__ */ React.createElement(InfoRow, { label: "Cobrado por", val: ventaDetalleModal.cobradopor }))));
   }
 
   // Modal Facturacion
@@ -21819,6 +21975,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
              categoria: v.area || "veterinaria", nota: "", ...rastroDeRenglon({}, v) }],
       descuento: Number(v.descuento) || 0,
       pago: v.formapago || v.formaPago || "efectivo",
+      cambiosPago: {},
       motivo: ""
     });
   }
@@ -21860,14 +22017,17 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
     if ((o.servicio || o.descripcion || "") !== descripcion) cambios.push("Servicios: " + (o.servicio || o.descripcion || "\u2014") + " \u2192 " + descripcion);
     if (Math.round(Number(o.total) || 0) !== Math.round(tot)) cambios.push("Total: " + RD2(o.total || 0) + " \u2192 " + RD2(tot));
     if (Math.round(Number(o.descuento) || 0) !== Math.round(desc)) cambios.push("Descuento: " + RD2(o.descuento || 0) + " \u2192 " + RD2(desc));
-    if ((o.formapago || "") !== editV.pago) cambios.push("Forma de pago: " + (o.formapago || "\u2014") + " \u2192 " + editV.pago);
+    // Antes se guardaba solo `formapago` y al subirla ganaba el `formaPago` viejo: el cambio se perdia.
+    const conPago = ventaConPago({ ...o, total: tot }, editV.pago, editV.cambiosPago);
+    const pagosTxt = (v) => pagosConMonto(v).length ? pagosDeVentas([v]).map((p) => p.fecha + " " + RD2(p.monto) + " " + nombrePago(p)).join(" y ") : (v.formapago || "\u2014");
+    if (pagosTxt(o) !== pagosTxt(conPago)) cambios.push("Forma de pago: " + pagosTxt(o) + " \u2192 " + pagosTxt(conPago));
     const quienes = (its) => (its || []).filter(it => it && it.vendidoPor).map(it => (it.nombre || "") + ": " + it.vendidoPor).join(", ");
     if (quienes(parseItemsFactura(o.items)) !== quienes(itemsCalc)) cambios.push("Vendido por: " + (quienes(parseItemsFactura(o.items)) || o.recibidopor || "\u2014") + " \u2192 " + (quienes(itemsCalc) || "\u2014"));
     if (cambios.length === 0) { setEditV(null); return; }
     cambios.push("Motivo: " + editV.motivo.trim());
     const comisionPct = (Number(o.total) || 0) > 0 ? (Number(o.comision) || 0) / (Number(o.total) || 1) : 0;
     const actualizada = {
-      ...o,
+      ...conPago,
       cliente: editV.cliente.trim(),
       fecha: editV.fecha,
       area: itemsCalc[0].categoria || o.area,
@@ -21878,7 +22038,6 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
       descuento: desc,
       total: tot,
       comision: Math.round(tot * comisionPct),
-      formapago: editV.pago,
       recibidopor: anotada.recibidopor, recibidoPor: anotada.recibidopor,
       editadopor: usuario.nombre,
       notas: [o.notas, "Editada el " + fechaLocal() + " por " + usuario.nombre + ": " + editV.motivo.trim()].filter(Boolean).join(" \xB7 ")
@@ -21932,7 +22091,7 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
     <div class="logo"><h1>🐾 PetColinas</h1><p>Plaza Las Colinas · Santo Domingo Oeste</p><p>petcolinasrd@gmail.com</p></div>
     <hr>
     <table><tr><td><b>Cliente:</b> ${facturaData.clienteNombre||facturaData.cliente||""}</td><td style="text-align:right"><b>Fecha:</b> ${fecha}</td></tr>
-    <tr><td><b>Atendido por:</b> ${facturaData.recibidopor||""}</td><td style="text-align:right"><b>Pago:</b> ${facturaData.formapago||""}</td></tr></table>
+    <tr><td><b>Atendido por:</b> ${facturaData.recibidopor||""}</td><td style="text-align:right"><b>Pago:</b> ${formaPagoDeVenta(facturaData)}</td></tr></table>
     <hr>
     <table><thead><tr><th>Servicio</th><th style="text-align:right">Precio</th><th style="text-align:center">Cant</th><th style="text-align:center">Desc</th><th style="text-align:right">Subtotal</th></tr></thead>
     <tbody>${lineas}${descLine}
@@ -22331,7 +22490,10 @@ function FacturarEmpleado({ usuario, ventas, setVentas, clientes = [], inventari
             ),
             React.createElement("div", null,
               React.createElement("div", { style:{ fontSize:11, fontWeight:700, color:CC.gris, textTransform:"uppercase", marginBottom:4 }}, "Forma de pago"),
-              React.createElement("select", { value:editV.pago, onChange:e=>setEV("pago", e.target.value), style:{ width:"100%", padding:"8px 11px", border:"1.5px solid #dde0e4", borderRadius:8, fontSize:13 }},
+              pagosConMonto(editV.original).length ? React.createElement(FormasDePago, { pagos: pagosDeVentas([editV.original]), cambios: editV.cambiosPago,
+                onCambiar: (clave, forma) => setEV("cambiosPago", { ...editV.cambiosPago, [clave]: forma }),
+                estilo: { width:"100%", padding:"8px 11px", border:"1.5px solid #dde0e4", borderRadius:8, fontSize:13, background:"#fff" } })
+              : React.createElement("select", { value:editV.pago, onChange:e=>setEV("pago", e.target.value), style:{ width:"100%", padding:"8px 11px", border:"1.5px solid #dde0e4", borderRadius:8, fontSize:13 }},
                 opcionesMetodoPago("efectivo", /pendiente/i.test(editV.pago || "") ? "" : editV.pago).concat(
                   React.createElement("option", { key: "Pago pendiente", value: "Pago pendiente" }, "\u23F3 Pago pendiente"))
               )

@@ -518,14 +518,16 @@ render("ModalHemograma (foto)", sandbox.ModalHemograma, {
   const SPEC = { propietario: "Ana Diaz", mascota: "Rocky", producto: "NexGard Spectra", tipo: "desparasitacion", frecuencia: 35, ultimaFecha: "2026-10-23", proximaFecha: "2026-11-27" };
   const FER = { propietario: "Ana Diaz", mascota: "Rocky", producto: "Ferox", tipo: "antipulgas", frecuencia: 90, ultimaFecha: "2026-10-23", proximaFecha: "2027-01-23" };
   const ms = m(SPEC, "2026-11-24"), mf = m(FER, "2027-01-20");
-  ["Hola Ana!", "Rocky", "NexGard Spectra", "23 de octubre", "desparasita por dentro y por fuera", "efecto de 35 d\u00EDas", "es el 27 de noviembre (en 3 d\u00EDas)", "PetColinas"].forEach((x) => { if (!ms.includes(x)) fallo('mensaje de Spectra: falta "' + x + '" en: ' + ms); });
-  ["Hola Ana!", "Ferox", "pulgas y garrapatas", "dura 3 meses", "protege por fuera", "desparasitaci\u00F3n interna es aparte", "es el 23 de enero de 2027"].forEach((x) => { if (!mf.includes(x)) fallo('mensaje de Ferox: falta "' + x + '" en: ' + mf); });
+  // El mensaje dice el ano solo si no es el actual: lo esperado depende de cuando corre la prueba.
+  const delAno = (y) => y === new Date().getFullYear() ? "" : " de " + y;
+  ["Hola Ana!", "Rocky", "NexGard Spectra", "23 de octubre", "desparasita por dentro y por fuera", "efecto de 35 d\u00EDas", "es el 27 de noviembre" + delAno(2026) + " (en 3 d\u00EDas)", "PetColinas"].forEach((x) => { if (!ms.includes(x)) fallo('mensaje de Spectra: falta "' + x + '" en: ' + ms); });
+  ["Hola Ana!", "Ferox", "pulgas y garrapatas", "dura 3 meses", "protege por fuera", "desparasitaci\u00F3n interna es aparte", "es el 23 de enero" + delAno(2027)].forEach((x) => { if (!mf.includes(x)) fallo('mensaje de Ferox: falta "' + x + '" en: ' + mf); });
   if (/por dentro y por fuera/.test(mf)) fallo("Ferox solo protege por fuera: su mensaje NO debe decir que desparasita por dentro: " + mf);
   if (/pulgas|garrapatas/.test(ms)) fallo("Spectra desparasita por dentro y por fuera: su mensaje no debe presentarse como solo antipulgas: " + ms);
   if (!m(SPEC, "2026-11-27").includes("es hoy") || !m(SPEC, "2026-11-26").includes("es ma\u00F1ana")) fallo("el mensaje debe decir 'es hoy' / 'es ma\u00F1ana'");
   if (!m(SPEC, "2026-11-28").includes("se venci\u00F3 hace 1 d\u00EDa") || !m(SPEC, "2026-12-04").includes("hace 7 d\u00EDas")) fallo("vencido: singular y plural");
   const gen = m({ propietario: "Ana", mascota: "Rocky", producto: "Desparasitante", tipo: "desparasitacion", frecuencia: 30, ultimaFecha: "2026-10-23", proximaFecha: "2026-11-23" }, "2026-11-20");
-  if (/con Desparasitante/.test(gen) || !gen.includes("se desparasit\u00F3 el 23 de octubre (el tratamiento dura 1 mes)")) fallo("sin producto el mensaje no debe decir 'con Desparasitante': " + gen);
+  if (/con Desparasitante/.test(gen) || !gen.includes("se desparasit\u00F3 el 23 de octubre" + delAno(2026) + " (el tratamiento dura 1 mes)")) fallo("sin producto el mensaje no debe decir 'con Desparasitante': " + gen);
   const sinDueno = m({ propietario: "", mascota: "Luna", producto: "Frontline", tipo: "antipulgas", frecuencia: 35, ultimaFecha: "2026-10-23", proximaFecha: "2026-11-27" }, "2026-11-25");
   if (!sinDueno.startsWith("Hola! ") || !sinDueno.includes("35 d\u00EDas")) fallo("mensaje sin due\u00F1o mal armado: " + sinDueno);
   // El WhatsApp de Seguimientos usa el mensaje nuevo, y los otros tipos siguen igual.
@@ -730,6 +732,55 @@ render("Recetario", sandbox.Recetario, { clientes, historias: [], medicoPorDefec
     { id: 5, fecha: "2026-12-03", cliente: "Shadow", total: 1150, abonos: [{ fecha: "2026-12-22", monto: 1150, forma: "Tarjeta de d\u00E9bito" }] },
     { id: 6, fecha: "2026-12-22", cliente: "Kira", total: 800, abonos: [{ fecha: "2026-12-22", monto: 800 }] }], "2026-12-22");
   if (otro.length !== 1 || otro[0].fechaVenta !== "2026-12-03" || otro[0].monto !== 1150) fallo("pago de factura vieja fechado hoy: " + JSON.stringify(otro));
+})();
+// La misma forma de pago en todas las pantallas (Victor, 1 ene 2027): la lista decia efectivo y la
+// factura por dentro tarjeta, porque al editar cambiaba la venta y no su abono.
+(() => {
+  const fallo = (m) => errores.push("forma de pago: " + m);
+  const js = (x) => JSON.stringify(x), TD = "Tarjeta de d\u00E9bito", TC = "Tarjeta de cr\u00E9dito";
+  const pagos = enVM("pagosDeVentas"), guardar = enVM("pagosAlGuardarFactura"), texto = enVM("formaPagoDeVenta"), unaVenta = enVM("ventaConPago");
+  const ab = (monto, forma, fecha = "2026-12-23") => ({ fecha, monto, forma, banco: "", por: "x" });
+  const v = (id, total, forma, abonos = []) => ({ id, fecha: "2026-12-22", cliente: "Prueba", total, formapago: forma, formaPago: forma, abonos });
+  // Un cobro repartido en tres servicios es UN pago, y al cambiarlo cambian los tres abonos.
+  const tres = [v(1, 800, "efectivo", [ab(800, "efectivo")]), v(2, 750, "efectivo", [ab(750, "Efectivo")]), v(3, 690, "efectivo", [ab(690, "efectivo")])];
+  const p3 = pagos(tres);
+  if (p3.length !== 1 || p3[0].monto !== 2240) fallo("tres servicios cobrados juntos son un pago: " + js(p3));
+  const lin = (vs) => vs.map((x) => ({ total: x.total, ventaId: String(x.id) }));
+  let r = guardar({ grupo: tres, lineas: lin(tres), cambios: { [p3[0].clave]: TD }, formaNueva: TD, estado: "pagada" });
+  if (r.some((x) => x.formaPago !== TD || x.abonos.length !== 1 || x.abonos[0].forma !== TD || x.abonos[0].fecha !== "2026-12-23") || js(r.map((x) => x.abonado)) !== "[800,750,690]") fallo("el cambio debe llegar al abono sin tocar fecha ni monto: " + js(r));
+  // Pagada en dos partes: guardar sin tocar no cambia nada; corregir una parte deja la otra.
+  const mixta = [v(1, 800, TD, [ab(300, "efectivo", "2026-12-22"), ab(500, TD)])], pm = pagos(mixta);
+  if (pm.length !== 2 || texto(mixta[0]) !== "Efectivo + " + TD) fallo("pago en dos partes: " + js(pm));
+  r = guardar({ grupo: mixta, lineas: lin(mixta), cambios: {}, formaNueva: "efectivo", estado: "pagada" });
+  if (js(r[0].abonos) !== js(mixta[0].abonos) || r[0].formaPago !== TD) fallo("guardar sin cambios altera un pago en dos partes: " + js(r));
+  r = guardar({ grupo: mixta, lineas: lin(mixta), cambios: { [pm[0].clave]: "Transferencia Popular Laura" }, formaNueva: "efectivo", estado: "pagada" });
+  if (js(r[0].abonos.map((x) => [x.forma, x.monto])) !== js([["Transferencia Popular Laura", 300], [TD, 500]])) fallo("corregir una parte no debe tocar la otra: " + js(r));
+  // Dos ventas del mismo dia con formas distintas, sin abonos: cada una conserva la suya, tambien si se quita un renglon.
+  const dos = [v(1, 800, "efectivo"), v(2, 750, TC)];
+  if (js(guardar({ grupo: dos, lineas: lin(dos), formaNueva: "efectivo", estado: "pagada" }).map((x) => x.formaPago)) !== js(["efectivo", TC])) fallo("guardar la factura volvio efectivo un pago con tarjeta");
+  if (guardar({ grupo: dos, lineas: lin([dos[1]]), formaNueva: "efectivo", estado: "pagada" })[0].formaPago !== TC) fallo("al quitar un renglon, el que queda toma la forma del otro");
+  // Lo pendiente no se vuelve pagado, lo pagado no se vuelve pendiente, y lo nuevo toma la forma escogida.
+  const media = [v(1, 800, TD), v(2, 750, "Pago pendiente")];
+  if (js(guardar({ grupo: media, lineas: lin(media), formaNueva: "Efectivo", estado: "pendiente" }).map((x) => x.formaPago)) !== js([TD, "Pago pendiente"])) fallo("una factura a medias pierde lo que ya se pago");
+  r = guardar({ grupo: [v(1, 800, TD)], lineas: [{ total: 800, ventaId: "1" }, { total: 690 }], formaNueva: TD, estado: "pagada" });
+  if (js(r.map((x) => x.formaPago)) !== js([TD, TD])) fallo("el servicio agregado debe tomar la forma de la factura: " + js(r));
+  r = guardar({ grupo: [v(1, 800, "Pago pendiente", [ab(300, "efectivo")])], lineas: [{ total: 800, ventaId: "1" }], formaNueva: TD, estado: "pagada" });
+  if (r[0].formaPago !== "Pago pendiente" || r[0].abonado !== 300) fallo("con abono parcial sigue pendiente: " + js(r));
+  // Ventas > Editar y el portal: lo mismo para una sola venta.
+  const u = unaVenta({ ...v(1, 800, "efectivo", [ab(800, "efectivo")]) }, "", { [pagos([v(1, 800, "", [ab(800, "efectivo")])])[0].clave]: TD });
+  if (u.formapago !== TD || u.formaPago !== TD || u.abonos[0].forma !== TD) fallo("Ventas > Editar no cambia el abono: " + js(u));
+  const s = unaVenta({ ...v(1, 800, "Transferencia"), banco: "Popular" }, TD);
+  if (s.formaPago !== TD || s.formapago !== TD || s.banco !== "") fallo("una venta sin abonos debe cambiar las dos copias de la forma: " + js(s));
+  // La lista, la factura por dentro y el recibo leen la misma funcion.
+  const lee = enVM("formaPagoDeFactura");
+  if (lee({ estado: "pendiente", metodoPago: "Efectivo", abonos: [] }) !== "Pendiente") fallo("una factura sin pagar no debe decir efectivo");
+  if (lee({ estado: "pagada", metodoPago: TD, abonos: [ab(800, "efectivo")] }) !== "Efectivo") fallo("con abonos mandan los abonos");
+  if (/f\.metodoPago\)|\$\{f\.metodoPago/.test(html.slice(html.indexOf("function Facturas("), html.indexOf("function ModalPagosPendientes(")).replace(/factura\.metodoPago/g, ""))) fallo("una pantalla de Facturas volvio a leer metodoPago en vez de formaPagoDeFactura");
+  // El panel de cobro usa la forma escogida arriba: antes venia siempre en efectivo.
+  const vp = [v(5, 800, "Pago pendiente")];
+  hookIdx = 0; hooks = [];
+  const panel = JSON.stringify(sandbox.PagoDeFactura({ factura: { id: "venta_x", ventaIds: ["5"], items: [] }, ventas: vp, setVentas() {}, formaLigada: TD }), (k, x) => (typeof x === "function" ? undefined : x));
+  if (!panel.includes('"value":"' + TD + '","style"')) fallo("el panel de cobro no toma la forma escogida en la factura");
 })();
 // Cotizaciones (M25): totales al estilo Alegra, retenciones y estado vencida.
 (() => {

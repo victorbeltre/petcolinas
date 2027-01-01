@@ -628,6 +628,23 @@ tenia la factura al abrirla: total, "falta por pagar" y la calculadora usan el m
 haya cambios sin guardar NO deja registrar el pago (el servicio nuevo aun no es una venta y quedaria
 fuera del cobro): "primero guarda la factura". render-check tiene el caso 800 + 690 = 1,490.
 
+## LA MISMA FORMA DE PAGO EN TODAS LAS PANTALLAS (1 ene 2027, Victor)
+"No quiero que se vean diferentes metodos de pago": la lista de Facturas decia efectivo y la factura por
+dentro, tarjeta. Una venta guarda la forma en `formapago` Y en cada abono (lo que cuenta Caja). Causas:
+- Editar factura tenia DOS casillas: "Metodo de pago" arriba y "¿Como pago?" en el panel de cobro, que venia
+  siempre en efectivo. Se escogia tarjeta arriba, se registraba el pago abajo y el abono quedaba en efectivo.
+  Ahora son la misma (`formaLigada`/`onForma` de `PagoDeFactura`).
+- Guardar cambiaba `formapago` y no el abono. Ahora el cambio llega al abono (nunca a su fecha ni su monto).
+- Guardar una factura con dos ventas de formas distintas las dejaba TODAS con la de la primera.
+- Portal -> corregir factura: `formaPago` viejo ganaba al subir y el cambio se perdia en la base.
+REGLAS: si hay abonos MANDAN los abonos. Para LEER: `formaPagoDeFactura(f)` (lista, factura, recibo, PDF) y
+`formaPagoDeVenta(v)` (Ventas, Reportes, Excel); nunca `metodoPago` ni `formapago` a secas. Para GUARDAR:
+`pagosAlGuardarFactura` (factura) y `ventaConPago` (una venta). Un pago se reconoce por su dia y su forma
+(`claveDePago`); pagada en varias partes = una casilla por pago (`FormasDePago`). Cada linea de factura lleva
+`ventaId` (de que venta salio; no se guarda) para conservar su forma.
+Venta vieja sin forma: dice "No anotada" (antes la lista decia Efectivo). Con saldo, marcar PAGADA no basta:
+la pantalla avisa que falta registrar el pago.
+
 ## COBRO DOBLE EN CAJA (22 dic 2026)
 Caja (`pc_caja_libro`) cuenta una venta SIN abonos por su total y una CON abonos por cada abono
 en SU fecha. Dos fallos descuadraron la caja del 22 dic:
