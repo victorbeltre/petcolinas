@@ -733,10 +733,12 @@ aunque la sesion de admin este abierta. "Necesito mucha confidencialidad".
   de Naylan, para el MES que se este viendo. PDF carta (`pdfComisionesNomina`) con fecha, cliente, servicio y
   comision, los productos (su 5%) aparte, resumen por servicio y total. Es para mandarselo al colaborador:
   NUNCA lleva precio, venta, costo, ganancia ni sueldo (render-check falla si sale). Las lineas son las
-  mismas de `resumen(emp).vts`, asi que el total es el de Nomina, con UNA excepcion: el de Alexander va solo
-  con sus servicios (`NOMINA_REPORTE_SOLO_SERVICIOS`; Victor, 1 ene 2027: los productos a su nombre no los
-  vendio todos el y eso se arregla despues). Su cuadro en Nomina los sigue sumando y la caja lo dice. El PDF se arma en el equipo y se comparte
+  mismas de `resumen(emp).vts`, asi que el total es el de Nomina. El PDF se arma en el equipo y se comparte
   como archivo: no se sube a ningun sitio ni se guarda. Solo LEE; no registra pagos.
+- ALEXANDER COBRA SOLO SERVICIOS (1 ene 2027, Victor): `NOMINA_SOLO_SERVICIOS`. Los productos a su nombre no
+  los vendio todos el, asi que su 5% no suma en Nomina ni en su reporte, en ningun mes, y queda para
+  PetColinas. Las ventas no se tocaron; quien vendio cada producto se arregla mas adelante. Naylan sigue
+  cobrando su 5%. Los pagos ya registrados no cambian.
 - TARIFA QUE SE NOMBRA PRIMERO (1 ene 2027): "Refuerzo anual ( consulta + muestra + vacunas: quintuple,
   bordetella y rabia)" se pagaba como "Vacuna quintuple" (las dos tarifas tienen dos palabras y ganaba la
   primera de la lista). Ahora, a igual largo, `tarifaDeServicioNomina` escoge la que se nombra primero.

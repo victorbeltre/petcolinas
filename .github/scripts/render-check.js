@@ -837,15 +837,20 @@ render("OrdenesCompra", sandbox.OrdenesCompra, { inventario: [], gastos: [], ref
   if (rp.total !== 85.5 || rp.totalServicios !== 30 || rp.totalProductos !== 55.5 || rp.nServicios !== 3 || rp.hasta !== "2026-12-31") fallo("reporte de comisiones: totales " + JSON.stringify(rp));
   if (rp.servicios[0].cliente !== "Coco Ruiz" || rp.resumen.length !== 1 || rp.resumen[0].cant !== 3 || rp.resumen[0].cada !== 10) fallo("reporte de comisiones: orden por fecha y resumen por servicio");
   if (/7771|6661|1110|99123/.test(JSON.stringify(rp))) fallo("el reporte de comisiones NO lleva precio, costo, ganancia ni sueldo");
-  // El de Alexander (e1) va solo con sus servicios; el de los demas conserva los productos.
-  const rs = enVM("reporteComisionesNomina")({ nombre: "Ana P\u00E9rez", empleado_ref: "e1" }, lin, "2026-12");
-  if (rs.total !== 30 || rs.productos.length || rs.totalProductos !== 0 || rs.nServicios !== 3 || rs.fuera !== 55.5 || rp.fuera !== 0) fallo("reporte de e1: solo servicios " + JSON.stringify(rs));
+  // Quien cobra solo servicios (Alexander) no suma el 5% de ningun producto, tenga costo o no; a la otra persona no le cambia nada.
+  const vp = [{ id: 1, fecha: "2026-12-05", area: "grooming", cliente: "Coco", recibidopor: "Ana", items: [{ nombre: "Ba\u00F1o peque\u00F1o", area: "grooming", precio: 800, subtotal: 800 }] },
+    { id: 2, fecha: "2026-12-06", area: "farmacia", cliente: "Coco", items: [{ nombre: "Collar", area: "farmacia", qty: 1, subtotal: 300, vendidoPor: "Ana" }, { nombre: "Peine", area: "farmacia", qty: 1, subtotal: 200, vendidoPor: "Ana" }, { nombre: "Collar", area: "farmacia", qty: 1, subtotal: 300, vendidoPor: "Eva" }] }];
+  const motor = (solo) => enVM("comisionesNominaPorTarifa")(vp, [{ id: 1, empleado_id: 1, servicio: "Ba\u00F1o peque\u00F1o", comision: 10 }], "2026-12-01", "2026-12-31",
+    { inventario: [], costosManual: { collar: 100 }, vendedores: [{ id: 1, clave: "ana", soloServicios: solo }, { id: 2, clave: "eva" }] }).porEmpleado;
+  const conP = motor(false), sinP = motor(true);
+  if (conP[1].total !== 20 || conP[1].sinCosto.length !== 1 || sinP[1].total !== 10 || sinP[1].sinCosto.length || sinP[1].lineas.some((l) => l.tipo === "farmacia") || sinP[2].total !== 10 || conP[2].total !== 10) fallo("solo servicios: los productos no suman " + JSON.stringify([conP, sinP]));
+  const rs = enVM("reporteComisionesNomina")({ nombre: "Ana P\u00E9rez" }, sinP[1].lineas, "2026-12");
   if (enVM("nombreArchivoComisiones")(rp) !== "Comisiones Ana Perez diciembre 2026.pdf") fallo("nombre del PDF de comisiones: " + enVM("nombreArchivoComisiones")(rp));
   const textos = [];
   sandbox.jspdf = { jsPDF: function () { return new Proxy({}, { get: (_, k) => k === "text" ? (t) => textos.push([].concat(t).join(" ")) : k === "splitTextToSize" ? (t) => [String(t)]
     : k === "getTextWidth" ? () => 10 : k === "getNumberOfPages" ? () => 1 : () => {} }); } };
   enVM("pdfComisionesNomina")(rs, null);
-  if (/NexGard|Productos|55\.50|85\.50/.test(textos.join("\n")) || !textos.includes("RD$ 30.00")) fallo("el PDF de e1 no lleva productos ni su monto");
+  if (/Collar|Peine|Productos/.test(textos.join("\n")) || !textos.includes("RD$ 10.00")) fallo("el PDF de quien cobra solo servicios no lleva productos");
   textos.length = 0;
   enVM("pdfComisionesNomina")(rp, null);
   delete sandbox.jspdf;
